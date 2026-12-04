@@ -330,6 +330,6 @@ Two demo datasets are included in [`sample_data/`](sample_data).
 
 ## 👤 Author
 
-**\Marj Vyas** · [LinkedIn](https://www.linkedin.com/in/marj-vyas-13809031a/) · [GitHub](https://github.com/Marjvyas) · vyasmarj@gmail.com
+**Marj Vyas** · [LinkedIn](https://www.linkedin.com/in/marj-vyas-13809031a/) · [GitHub](https://github.com/Marjvyas) · vyasmarj@gmail.com
 
 If this project helped or inspired you, a ⭐ on the repo is much appreciated.
