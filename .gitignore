@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Secrets - NEVER commit these
+.streamlit/secrets.toml
+.env
+
+# Files the app creates while running
+*.joblib
+predictions.csv
+new_predictions.csv
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

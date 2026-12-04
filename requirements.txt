@@ -1,0 +1,15 @@
+streamlit>=1.40
+plotly
+pandas
+numpy
+scipy
+scikit-learn>=1.4
+imbalanced-learn
+lightgbm
+xgboost
+joblib
+matplotlib
+seaborn
+streamlit-sortables
+anthropic
+openai
