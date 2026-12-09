@@ -81,6 +81,13 @@ def table(df: pd.DataFrame, **kw: Any) -> None:
     except Exception:
         st.dataframe(df, use_container_width=True, **kw)
 
+def show_html(html: str, height: Any = 0, fallback_height: int = 320, scrolling: bool = False) -> None:
+    """Embed an HTML snippet. Uses st.iframe (new Streamlit) and falls back to the old function on older versions."""
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height)
+    else:
+        import streamlit.components.v1 as components
+        components.html(html, height=height if isinstance(height, int) else fallback_height, scrolling=scrolling)
 
 @contextmanager
 def quiet_log():
@@ -563,7 +570,7 @@ def make_recipe(ops: List[dict]) -> Dict[str, Any]:
     for op in ops:
         k = op["kind"]
         if k == "split":
-            r["splits"].append({key: op[key] for key in ("column", "delimiter", "n_parts", "new_columns", "drop_original")})
+            r["splits"].append({key: op[key] for key in ("column", "delimiter", "n_parts", "new_columns", "drop_original", "from_right")})
         elif k == "dtype":
             r["dtype_conversions"][op["column"]] = op["dtype"]
         elif k == "drop":
@@ -580,7 +587,7 @@ def edit_pipeline(raw: pd.DataFrame, ops: List[dict], target: str):
     df = raw.copy()
     for s in r["splits"]:
         if s["column"] in df.columns:
-            ap.split_column_into_parts(df, s["column"], s["delimiter"], s["n_parts"], s["new_columns"], s["drop_original"])
+            ap.split_column_into_parts(df, s["column"], s["delimiter"], s["n_parts"], s["new_columns"], s["drop_original"], s["from_right"])
     for col, dt in r["dtype_conversions"].items():
         if col in df.columns:
             ap.convert_column_to_dtype(df, col, dt)
@@ -605,7 +612,7 @@ def audit_column_edits(raw: pd.DataFrame, df: pd.DataFrame, raw_test: Optional[p
                        recipe: Dict[str, Any]) -> None:
     for s in recipe["splits"]:
         audit(f"Column '{s['column']}' split into {s['n_parts']} columns",
-              f"Cut at the delimiter {s['delimiter']!r} (counting from the right). "
+              f"Cut at the delimiter {s['delimiter']!r} (counting from the {'right' if s['from_right'] else 'left'}). "
               + ("The original column was removed." if s["drop_original"] else "The original column was kept."),
               items=[f"new column: {c}" for c in s["new_columns"]])
     for col, dt in recipe["dtype_conversions"].items():
@@ -624,13 +631,66 @@ def audit_column_edits(raw: pd.DataFrame, df: pd.DataFrame, raw_test: Optional[p
         S["_audit_ctx"] = "Test file"
         audit("Same edits repeated on the test file", cols=(raw_test.shape[1], test_df.shape[1]), rows=(len(raw_test), len(test_df)))
         S["_audit_ctx"] = "Training data"
+SPLIT_KEYS = ["split_col", "split_delims", "split_custom", "split_max", "split_dir", "split_keep"]
+DTYPE_KEYS = ["dt_col", "dt_kind"]
+DROP_KEYS = ["drop_pick"]
+FORMULA_KEYS = ["f_name", "f_formula"]
+ALL_EDIT_KEYS = SPLIT_KEYS + DTYPE_KEYS + DROP_KEYS + FORMULA_KEYS
+AUTO_MAX_PARTS = 50      # upper limit used when the number of new columns is detected automatically
+SPLIT_KEYS = ["split_col", "split_delims", "split_custom", "split_max_txt", "split_dir", "split_keep"]
 
 
-def add_op(op: dict) -> None:
+def commit_op(op: dict, reset_keys: Optional[List[str]] = None) -> None:
+    """Button callback: runs BEFORE the page re-runs, so the edit is stored and the tab's inputs are cleared first."""
     S["ops"].append(op)
+    for k in (reset_keys or []):
+        S.pop(k, None)                      # old selections may refer to columns that no longer exist
+    S["_edit_flash"] = f"Done: {op['kind']} applied."
     edits_changed()
-    st.rerun()
 
+
+def commit_drop(cols: List[str]) -> None:
+    """Button callback for the Drop tab."""
+    for c in cols:
+        S["ops"].append({"kind": "drop", "column": c})
+    for k in DROP_KEYS:
+        S.pop(k, None)
+    S["_edit_flash"] = f"Dropped: {', '.join(cols)}"
+    edits_changed()
+
+
+def undo_last_edit() -> None:
+    if S.get("ops"):
+        S["ops"].pop()
+    for k in ALL_EDIT_KEYS:
+        S.pop(k, None)
+    edits_changed()
+
+
+def reset_all_edits() -> None:
+    S.get("ops", []).clear()
+    for k in ALL_EDIT_KEYS:
+        S.pop(k, None)
+    edits_changed()
+
+COMMON_DELIMS = {"comma ( , )": ",", "space": " ", "hyphen ( - )": "-", "underscore ( _ )": "_", "slash ( / )": "/",
+                 "backslash ( \\ )": "\\", "semicolon ( ; )": ";", "colon ( : )": ":", "pipe ( | )": "|",
+                 "dot ( . )": ".", "tab": "\t"}
+
+def describe_op(o: dict) -> str:
+    """One readable sentence for an edit (the stored recipe itself is not changed)."""
+    names = {" ": "space", "\t": "tab", ",": "comma", "-": "hyphen", "_": "underscore", "/": "slash",
+             "\\": "backslash", ";": "semicolon", ":": "colon", "|": "pipe", ".": "dot"}
+    if o["kind"] == "split":
+        d = o["delimiter"] if isinstance(o["delimiter"], list) else [o["delimiter"]]
+        delims = ", ".join(names.get(x, repr(x)) for x in d)
+        return (f"Split '{o['column']}' at {delims} (from the {'right' if o['from_right'] else 'left'}) into "
+                f"{', '.join(o['new_columns'])}; original {'removed' if o['drop_original'] else 'kept'}")
+    if o["kind"] == "dtype":
+        return f"Convert '{o['column']}' to {o['dtype']}"
+    if o["kind"] == "drop":
+        return f"Drop '{o['column']}'"
+    return f"New column '{o['name']}' = {o['formula']}"
 
 def page_columns() -> None:
     require("raw_df")
@@ -643,10 +703,12 @@ def page_columns() -> None:
             df_final, recipe, df_pre = edit_pipeline(raw, ops, target)
     except Exception as e:
         st.error(f"The last edit could not be applied: {e}")
-        if st.button("Undo last edit"):
-            ops.pop()
-            st.rerun()
+        st.button("Undo last edit", key="undo_err", on_click=undo_last_edit)
         st.stop()
+
+    st.caption(f"Edits recorded so far: {len(ops)}")
+    if "_edit_flash" in S:
+        st.success(S.pop("_edit_flash"))
 
     t_split, t_type, t_drop, t_formula = st.tabs(["✂ Split a text column", "🔁 Change data type", "🗑 Drop columns", "➕ New columns (formulas)"])
     with t_split:
@@ -655,30 +717,56 @@ def page_columns() -> None:
             st.info("No text columns to split.")
         else:
             col = st.selectbox("Text column", text_cols, key="split_col")
-            typed = st.text_input("Delimiter = the text between the parts (type the word 'space' or 'tab' for those)", key="split_delim")
-            max_parts = int(st.number_input("Most new columns", 2, 20, 5, key="split_max"))
+            picked = st.multiselect("Delimiters (pick one or several)", list(COMMON_DELIMS), key="split_delims")
+            custom = st.text_input("Other delimiters (optional), separated by commas, e.g.  ->, #, ::", key="split_custom")
+            delimiters = [COMMON_DELIMS[p] for p in picked] + [{"space": " ", "tab": "\t"}.get(c.strip().lower(), c.strip())
+                                                                for c in custom.split(",") if c.strip()]
+            delimiters = list(dict.fromkeys(delimiters))          # remove repeats, keep the order
+            raw_max = st.text_input("Most new columns (optional)", key="split_max_txt",
+                                    placeholder="leave empty to detect automatically",
+                                    help="Leave this empty and the app creates as many columns as the longest value needs "
+                                         "(the highest number of delimiters in any row + 1). Type a number only if you want to "
+                                         "limit it: the last column then keeps all the remaining text.").strip()
+            auto = raw_max == ""
+            max_parts: Optional[int] = AUTO_MAX_PARTS
+            if not auto:
+                if raw_max.isdigit() and int(raw_max) >= 2:
+                    max_parts = int(raw_max)
+                else:
+                    max_parts = None
+                    st.error("Type a whole number of 2 or more, or leave the box empty.")
+            direction = st.radio("Start cutting from", ["Left", "Right"], horizontal=True, key="split_dir",
+                                 help="Left: piece 1 is the FIRST part (the surname in 'Braund, Mr. Owen'). "
+                                      "Right: piece 1 is the LAST part and the leftover text goes in the last piece.")
+            from_right = direction == "Right"
             keep = st.checkbox("Keep the original column as well", key="split_keep")
-            if typed:
-                delimiter = {"space": " ", "tab": "\t"}.get(typed.strip().lower(), typed)
+            if delimiters and max_parts:
+                delimiter = delimiters if len(delimiters) > 1 else delimiters[0]
                 with quiet_log():
-                    parts = ap.cut_text_column_from_right(df_pre[col], delimiter, max_parts)
+                    parts = ap.cut_text_column_from_right(df_pre[col], delimiter, max_parts, from_right)
                 parts = parts.loc[:, parts.notna().any()]
                 n = parts.shape[1]
                 if n < 2:
                     st.warning(f"The delimiter {delimiter!r} does not appear in '{col}', nothing to split.")
                 else:
+                    if auto:
+                        st.caption(f"Detected {n} pieces in the longest value, so {n} new columns will be created.")
+                        if n > 15:
+                            st.warning(f"{n} columns is a lot. The chosen delimiter may be cutting free text into many words; "
+                                       "check the preview below, or type a number above to limit it.")
                     shown = parts.copy()
                     shown.columns = [f"piece {i + 1}" for i in range(n)]
                     table(pd.concat([df_pre[col].rename("original"), shown], axis=1).head(8))
-                    if st.button(f"Create {n} new columns from '{col}'"):
-                        new_names: List[str] = []
-                        for i in range(n):
-                            name, k = f"{col}_part{i + 1}", 2
-                            while name in df_pre.columns or name in new_names:
-                                name, k = f"{col}_part{i + 1}_{k}", k + 1
-                            new_names.append(name)
-                        add_op({"kind": "split", "column": col, "delimiter": delimiter, "n_parts": n,
-                                "new_columns": new_names, "drop_original": not keep})
+                    new_names: List[str] = []
+                    for i in range(n):
+                        name, k = f"{col}_part{i + 1}", 2
+                        while name in df_pre.columns or name in new_names:
+                            name, k = f"{col}_part{i + 1}_{k}", k + 1
+                        new_names.append(name)
+                    st.button(f"Create {n} new columns from '{col}'", key="split_create", on_click=commit_op,
+                              args=({"kind": "split", "column": col, "delimiter": delimiter, "n_parts": n,
+                                     "new_columns": new_names, "drop_original": not keep, "from_right": from_right},
+                                    SPLIT_KEYS))
     with t_type:
         str_cols = [c for c in df_pre.columns if c != target and pd.api.types.is_string_dtype(df_pre[c])]
         if not str_cols:
@@ -692,16 +780,13 @@ def page_columns() -> None:
             st.write(f"Nulls before: **{int(df_pre[col].isna().sum())}** → after: **{int(tmp[col].isna().sum())}** "
                      "(values that cannot be converted become empty)")
             table(pd.concat([df_pre[col].rename("before"), tmp[col].rename("after")], axis=1).head(8))
-            if st.button("Apply conversion"):
-                add_op({"kind": "dtype", "column": col, "dtype": dt})
+            st.button("Apply conversion", key="dt_apply", on_click=commit_op,
+                      args=({"kind": "dtype", "column": col, "dtype": dt}, DTYPE_KEYS))
     with t_drop:
         picks = st.multiselect("Columns to drop (the target can never be dropped)",
                                [c for c in df_pre.columns if c != target], key="drop_pick")
-        if picks and st.button("Drop selected columns"):
-            for c in picks:
-                S["ops"].append({"kind": "drop", "column": c})
-            edits_changed()
-            st.rerun()
+        if picks:
+            st.button("Drop selected columns", key="drop_apply", on_click=commit_drop, args=(list(picks),))
     with t_formula:
         st.write("Build a new column from existing ones, e.g. `weight / (height*height)`. "
                  "Columns used in formulas are removed afterwards (as in your pipeline).")
@@ -715,25 +800,19 @@ def page_columns() -> None:
                     st.error("A column with this name already exists.")
                 else:
                     table(pd.DataFrame({fname: preview}).head(8))
-                    if st.button("Add this new column"):
-                        add_op({"kind": "formula", "name": fname, "formula": formula})
+                    st.button("Add this new column", key="f_apply", on_click=commit_op,
+                              args=({"kind": "formula", "name": fname, "formula": formula}, FORMULA_KEYS))
             except Exception as e:
                 st.error(f"Formula problem: {e}")
 
     st.subheader("Your edits so far")
     if ops:
-        nice = {"split": "split", "dtype": "convert type", "drop": "drop", "formula": "new column"}
-        table(pd.DataFrame([{"#": i + 1, "action": nice[o["kind"]],
-                             "details": ", ".join(f"{k}={v}" for k, v in o.items() if k != "kind")} for i, o in enumerate(ops)]))
+        nice = {"split": "Split", "dtype": "Convert type", "drop": "Drop", "formula": "New column"}
+        table(pd.DataFrame([{"#": i + 1, "action": nice[o["kind"]], "what happened": describe_op(o)}
+                            for i, o in enumerate(ops)]), hide_index=True)
         b1, b2 = st.columns(2)
-        if b1.button("↶ Undo last edit"):
-            ops.pop()
-            edits_changed()
-            st.rerun()
-        if b2.button("Reset all edits"):
-            ops.clear()
-            edits_changed()
-            st.rerun()
+        b1.button("↶ Undo last edit", key="undo_btn", on_click=undo_last_edit)
+        b2.button("Reset all edits", key="reset_btn", on_click=reset_all_edits)
     else:
         st.caption("No edits yet - that is fine.")
 
@@ -1234,7 +1313,7 @@ def page_encoding() -> None:
         st.success(f"Preprocessing ready: {S['x_train_raw'].shape[1]} raw features → {S['x_train_proc'].shape[1]} model inputs.")
         try:
             from sklearn.utils import estimator_html_repr
-            st.components.v1.html(estimator_html_repr(S["preprocessor"]), height=320, scrolling=True)
+            show_html(estimator_html_repr(S["preprocessor"]), height="content", fallback_height=320, scrolling=True)
         except Exception:
             st.code(str(S["preprocessor"]))
         table(S["x_train_proc"].head(8))
@@ -2651,6 +2730,32 @@ def render_progress(slot: Any, page: str) -> None:
                   + (f'<div class="mb-foot">{"<br>".join(foot)}</div>' if foot else "") + "</div>", unsafe_allow_html=True)
 
 
+def scroll_to_top_if_page_changed(page: str) -> None:
+    """Streamlit keeps the old scroll position when a new page is drawn. When the page has changed,
+    run a tiny script that scrolls the main area back to the top."""
+    if S.get("_shown_page") == page:
+        return
+    S["_shown_page"] = page
+    S["_scroll_n"] = S.get("_scroll_n", 0) + 1          # makes the script different each time, so it always runs
+    js = f"""<script>/* {S['_scroll_n']} */
+    function up() {{
+      try {{
+        const d = window.parent.document;
+        ['[data-testid="stMain"]', 'section.main', '[data-testid="stAppViewContainer"]', '.main'].forEach(function (s) {{
+          const e = d.querySelector(s);
+          if (e) e.scrollTop = 0;
+        }});
+        window.parent.scrollTo(0, 0);
+      }} catch (e) {{}}
+    }}
+    up();
+    [60, 200, 500, 1000].forEach(function (t) {{ setTimeout(up, t); }});   // again once the page content has loaded
+    </script>"""
+    try:
+        show_html(js, height=1)
+    except Exception:
+        pass
+
 # =====================================================================================
 #  MAIN: sidebar + page router
 # =====================================================================================
@@ -2679,6 +2784,8 @@ def main() -> None:
         S["_cap_on"] = False
         S.setdefault("screens", {})[page] = list(S["_screen_cur"])
         render_progress(progress_slot, page)
+        scroll_to_top_if_page_changed(page)
+     
 
 
 main()

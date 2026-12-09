@@ -28,6 +28,7 @@ import ast
 import functools
 import inspect
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 # pyrefly: ignore[missing-import]
@@ -390,21 +391,38 @@ def convert_column_dtype_interactively(df: pd.DataFrame, col: str, edit_recipe: 
 # INPUT   : values (pd.Series), delimiter (str), n_parts (int)
 # OUTPUT  : pd.DataFrame - one column per piece (labelled 0, 1, 2, ...)
 
-@log_pipeline_step("Cut a text column into pieces from the right at a delimiter")
-def cut_text_column_from_right(values: pd.Series, delimiter: str, n_parts: int) -> pd.DataFrame:
-    # 1. Split from the right, but keep as lists instead of expanding immediately
-    parts_series = values.astype("string").str.rsplit(delimiter, n=n_parts - 1)
-    
-    # 2. Reverse each list so the last element becomes the first
-    parts_reversed = parts_series.apply(lambda lst: lst[::-1] if isinstance(lst, list) else [])
-    
-    # 3. Expand into a DataFrame (Pandas will naturally put NaNs in the right-most columns if short)
-    parts = pd.DataFrame(parts_reversed.tolist(), index=values.index)
-    
-    # 4. Enforce the exact number of columns required (in case ALL rows had too few parts)
+@log_pipeline_step("Cut a text column into pieces from the left or the right at one or several delimiters")
+def cut_text_column_from_right(values: pd.Series, delimiter: Union[str, List[str]], n_parts: int,
+                               from_right: bool = True) -> pd.DataFrame:
+    # (the name is kept so nothing else has to change). from_right=True is the original behaviour:
+    # piece 1 = the LAST part. from_right=False: piece 1 = the FIRST part. In both cases the last piece keeps the rest.
+    # 1. One or several delimiters -> one pattern.
+    #    A run of delimiters counts as ONE separator when several delimiters are given (", ")
+    #    or when the only delimiters are spaces / tabs ("A   B").
+    delimiters = [delimiter] if isinstance(delimiter, str) else [d for d in delimiter if d != ""]
+    only_whitespace = bool(delimiters) and all(d.isspace() for d in delimiters)
+    if from_right:
+        delimiters = [d[::-1] for d in delimiters]          # the text is cut on its reversed form
+    alternatives = "|".join(re.escape(d) for d in sorted(set(delimiters), key=len, reverse=True))
+    pattern = f"(?:{alternatives})+" if (len(delimiters) > 1 or only_whitespace) else alternatives
+
+    # 2. Cut each value at most n_parts - 1 times; the last piece keeps the rest, untouched
+    def cut_one(v: Any) -> List[str]:
+        if not isinstance(v, str):
+            return []
+        if only_whitespace:
+            v = v.strip()                                   # no empty piece from spaces at the start or the end
+        if from_right:
+            return [piece[::-1] for piece in re.split(pattern, v[::-1], maxsplit=n_parts - 1)]
+        return re.split(pattern, v, maxsplit=n_parts - 1)
+
+    parts_series = values.astype("string").apply(cut_one)
+
+    # 3. Expand into a DataFrame (missing pieces become empty) with exactly n_parts columns
+    parts = pd.DataFrame(parts_series.tolist(), index=values.index)
     parts = parts.reindex(columns=range(n_parts)).astype("string")
-    
-    # 5. Strip whitespace and handle empty strings
+
+    # 4. Strip whitespace and turn empty strings into missing values
     parts = parts.apply(lambda piece: piece.str.strip())
     return parts.mask((parts == "").fillna(False))
 
@@ -421,9 +439,9 @@ def cut_text_column_from_right(values: pd.Series, delimiter: str, n_parts: int) 
 # OUTPUT  : None
 @log_pipeline_step("Replace a text column by several columns, one for each piece between the delimiters")
 def split_column_into_parts(
-        df: pd.DataFrame, col: str, delimiter: str, n_parts: int,
-        new_names: List[str], drop_original: bool) -> None:
-    parts = cut_text_column_from_right(df[col], delimiter, n_parts)
+        df: pd.DataFrame, col: str, delimiter: Union[str, List[str]], n_parts: int,
+        new_names: List[str], drop_original: bool, from_right: bool = True) -> None:
+    parts = cut_text_column_from_right(df[col], delimiter, n_parts, from_right)
     position = df.columns.get_loc(col) + 1
     for i, name in enumerate(new_names):
         df.insert(position + i, name, parts[i])
@@ -646,7 +664,7 @@ def apply_train_edits_to_test_table(
     for split in edit_recipe["splits"]:
         if split["column"] in test_df.columns:
             split_column_into_parts(test_df, split["column"], split["delimiter"], split["n_parts"],
-                                    split["new_columns"], split["drop_original"])
+                                    split["new_columns"], split["drop_original"], split.get("from_right", True))
 
     for col, dtype_name in edit_recipe["dtype_conversions"].items():
         if col in test_df.columns:
