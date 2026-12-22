@@ -1,3 +1,27 @@
+# ===== WHERE TO CHANGE WHAT (search the name in [brackets] with Ctrl+F) =====
+#  Settings (missing-value limit, rare class size, CV repeats): [SETTINGS]
+#  Loading the CSV: [load_csv_dataset]
+#  Column split / type change / drop column: [review_columns_interactively], [split_column_into_parts], [convert_column_to_dtype]
+#  Feature engineering (new columns): [create_new_columns_from_formulas_interactively]
+#  Regression vs classification rule: [detect_problem_type_from_target]
+#  Cleaning (nulls, duplicates, constants): [clean_dataset_and_split_features_target]
+#  Train/test split ratio: [split_into_train_and_test_sets]
+#  Outliers and skew: [handle_outliers_and_skewness_interactively], [ContinuousPreparer]
+#  Encoding: [choose_categorical_encodings_interactively], [build_preprocessing_pipeline]
+#  Scaling and imputation: [build_preprocessing_pipeline]
+#  Feature importance and heat map: [explore_data_and_drop_columns_interactively]
+#  Add or remove a regression model: [build_regression_model_registry]
+#  Add or remove a classification model: [build_classification_model_registry]
+#  Metric used to rank models: [rank_regression_models_by_cross_validation], [rank_classification_models_by_cross_validation]
+#  Number of CV folds: [choose_regression_evaluation_strategy], [choose_classification_evaluation_strategy]
+#  Hyperparameter tuning: [build_tunable_hyperparameter_table], [build_random_search_spaces]
+#  Class imbalance (SMOTE etc.): [choose_imbalance_technique_interactively], [build_resampler]
+#  Decision threshold: [choose_decision_threshold_from_menu]
+#  Final test metrics and plots: [evaluate_regressor_on_test_set], [evaluate_classifier_on_test_set]
+#  Saving model / predicting new data: [save_trained_model_bundle], [predict_with_saved_model]
+#  Logic shared with the website: search [SHARED ML LOGIC], [score_..._models], [compute_test_results]
+#  Overall order of steps: [main], [run_regression_workflow], [run_classification_workflow]
+# ==========================================================================
 # =====================================================================================
 #  AUTOMATED MACHINE-LEARNING PIPELINE  (regression + classification)
 # =====================================================================================
@@ -77,9 +101,13 @@ from xgboost import XGBClassifier, XGBRegressor
 # -------------------------------------------------------------------------------------
 # SETTINGS AND CALL-LOG STORAGE (the only module-level values besides the imports)
 # -------------------------------------------------------------------------------------
+# >>> [SETTINGS] Values you can change
 MIN_CLASS_ROWS: int = 3      # hard technical floor for splitting + cross-validation
+MISSING_COLUMN_LIMIT: float = 0.4     # columns with a bigger share of missing values are dropped (adjustable on the website)
+DEFAULT_NA_WORDS: List[str] = ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND",
+                               "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
 RARE_CLASS_WARN: int = 30    # below this the user is asked what to do (about 30 rows is a common minimum for a stable per-class estimate)
-SMALL_DATASET_ROWS: int = 300        # training tables smaller than this are scored with REPEATED cross-validation
+SMALL_DATASET_ROWS: int = 300        # training tables smaller than this are scored with REPEATED cross-validation//because the rows which are hard predict, might get randomly distributed in every repetation.
 CV_REPEATS_SMALL_DATA: int = 10      # how many times the folds are re-drawn for small training tables
 PRINT_CALL_LOG_TO_CONSOLE: bool = True       # True = print every call as it happens    
 CALL_LOG: List[Dict[str, Any]] = []          # one dictionary per function call, in call order
@@ -103,6 +131,7 @@ _CALL_DEPTH: List[int] = [0]                 # how deeply nested the current cal
 # INPUT   : value (Any)  - any Python object
 # OUTPUT  : str          - one short line of text
 # ------------------------------------------------------------------------------------
+# >>> [describe_value_briefly] Short text of a value for the call log
 def describe_value_briefly(value: Any) -> str:
     if isinstance(value, pd.DataFrame):
         return f"DataFrame[{value.shape[0]} rows x {value.shape[1]} cols]"
@@ -140,6 +169,7 @@ def describe_value_briefly(value: Any) -> str:
 # INPUT   : description (str) - one sentence saying what the decorated function does
 # OUTPUT  : Callable          - the decorated function (it behaves exactly as before)
 # ------------------------------------------------------------------------------------
+# >>> [log_pipeline_step] Decorator that records every function call
 def log_pipeline_step(description: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         signature = inspect.signature(func)
@@ -193,6 +223,7 @@ def log_pipeline_step(description: str) -> Callable[[Callable[..., Any]], Callab
 # INPUT   : (none)
 # OUTPUT  : List[Dict[str, Any]] - the log, oldest call first
 # ------------------------------------------------------------------------------------
+# >>> [get_call_log] Returns the call log as a list
 def get_call_log() -> List[Dict[str, Any]]:
     return [dict(entry) for entry in CALL_LOG]
 
@@ -207,6 +238,7 @@ def get_call_log() -> List[Dict[str, Any]]:
 # INPUT   : (none)
 # OUTPUT  : str - the whole log as multi-line text
 # ------------------------------------------------------------------------------------
+# >>> [format_call_log_as_text] Returns the call log as readable text
 def format_call_log_as_text() -> str:
     lines = []
     for entry in CALL_LOG:
@@ -222,11 +254,13 @@ def format_call_log_as_text() -> str:
 # =====================================================================================
 
 # FUNCTION: count_rows - returns how many rows a table has.
+# >>> [count_rows] Number of rows
 def count_rows(df: pd.DataFrame) -> int:
     return df.shape[0]
 
 
 # FUNCTION: get_column_names - returns the column names of a table.
+# >>> [get_column_names] Column names
 def get_column_names(df: pd.DataFrame) -> pd.Index:
     return df.columns
 
@@ -245,6 +279,7 @@ def get_column_names(df: pd.DataFrame) -> pd.Index:
 # OUTPUT  : None (prints to the screen)
 # NOTE    : placed here (after log_pipeline_step) because the decorator must already exist.
 # ------------------------------------------------------------------------------------
+# >>> [print_extra_classification_metrics] Print MCC, Cohen's kappa, log loss, PR-AUC and the sklearn classification report
 @log_pipeline_step("Print MCC, Cohen's kappa, log loss, PR-AUC and the sklearn classification report")
 def print_extra_classification_metrics(
         y_true: np.ndarray, pred: np.ndarray, proba: Optional[np.ndarray],
@@ -273,6 +308,7 @@ def print_extra_classification_metrics(
 # INPUT   : y_true (np.ndarray), pred (np.ndarray)
 # OUTPUT  : None (prints and shows a plot)
 # ------------------------------------------------------------------------------------
+# >>> [print_extra_regression_metrics_and_plots] Print MAE, MAPE and draw predicted-vs-actual and residual plots
 @log_pipeline_step("Print MAE, MAPE and draw predicted-vs-actual and residual plots")
 def print_extra_regression_metrics_and_plots(y_true: np.ndarray, pred: np.ndarray) -> None:
     print(f"Final MAE:                  {mean_absolute_error(y_true, pred):.4f}")
@@ -296,6 +332,126 @@ def print_extra_regression_metrics_and_plots(y_true: np.ndarray, pred: np.ndarra
 
 
 # =====================================================================================
+#  SHARED ML LOGIC (no input() here): used by the terminal program AND by app.py
+# =====================================================================================
+
+# >>> [split_raw_data_before_cleaning] Split the raw table 80/20 BEFORE cleaning, so test rows cannot influence it
+@log_pipeline_step("Split the raw table into train and test before cleaning")
+def split_raw_data_before_cleaning(df: pd.DataFrame, task: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    target = df.columns[-1]
+    df = df.dropna(subset=[target]).drop_duplicates()
+    stratify = None
+    if task == "classification":
+        df = df[df[target].map(df[target].value_counts()) >= MIN_CLASS_ROWS]
+        stratify = df[target]
+    # sort_index keeps the original row order, so row-number columns are still detected
+    train_part, test_part = (part.sort_index() for part in train_test_split(
+        df, test_size=0.2, random_state=42, stratify=stratify))
+    return train_part, test_part
+
+
+# >>> [describe_target_type] The regression / classification rule. Returns (task, is_ambiguous, n_unique)
+def describe_target_type(y: pd.Series) -> Tuple[str, bool, int]:
+    n_unique = y.nunique()
+    is_text = (pd.api.types.is_object_dtype(y) or pd.api.types.is_string_dtype(y)
+               or isinstance(y.dtype, pd.CategoricalDtype))
+    if is_text or pd.api.types.is_bool_dtype(y):
+        return "classification", False, n_unique
+    if n_unique <= 15 and n_unique / len(y) <= 0.3:
+        return "classification", True, n_unique
+    return "regression", False, n_unique
+
+
+# >>> [remove_rare_classes] Remove classes too small to split; optionally also the small ones
+def remove_rare_classes(df: pd.DataFrame, target_col: str, drop_small: bool) -> pd.DataFrame:
+    counts = df[target_col].value_counts()
+    df = df[~df[target_col].isin(counts[counts < MIN_CLASS_ROWS].index)].copy()
+    if drop_small:
+        counts = df[target_col].value_counts()
+        df = df[~df[target_col].isin(counts[counts < RARE_CLASS_WARN].index)].copy()
+    if df[target_col].nunique() < 2:
+        raise ValueError("Pipeline Halted: need at least 2 classes after cleaning.")
+    return df
+
+
+# >>> [rows_matching_any_condition] True for rows that match at least one condition
+def rows_matching_any_condition(values: pd.Series, conditions: List[Tuple[str, float]]) -> pd.Series:
+    mask = pd.Series(False, index=values.index)
+    for op, v in conditions:
+        mask |= rows_matching_condition(values, op, v)      # NaN never matches, so nulls are kept
+    return mask
+
+
+# >>> [outlier_mask] True for values outside the two red lines
+def outlier_mask(values: pd.Series, lower: float, upper: float) -> pd.Series:
+    return (values < lower) | (values > upper)
+
+
+# >>> [skew_after_yeo_johnson] Skew a column would have after Yeo-Johnson
+def skew_after_yeo_johnson(values: pd.Series) -> float:
+    table = values.dropna().astype(float).to_frame()
+    return float(pd.Series(PowerTransformer(method="yeo-johnson").fit_transform(table).ravel()).skew())
+
+
+# >>> [apply_outlier_and_skew_choices] Apply every outlier / skew choice at once (website)
+# choices: {column: {"rule": "<0, >100", "action": "none" | "clip" | "remove", "yj": bool}}
+# on_event(kind, info) is told what happened, so a user interface can report it.
+@log_pipeline_step("Apply the outlier and skew choices to the train and test tables")
+def apply_outlier_and_skew_choices(
+        x_train: pd.DataFrame, x_test: pd.DataFrame, y_train: pd.Series, y_test: pd.Series,
+        continuous_cols: List[str], categorical_cols: List[str], choices: Dict[str, Dict[str, Any]],
+        keep_all_test_rows: bool = False, on_event: Optional[Callable[..., None]] = None) -> Dict[str, Any]:
+    tell = on_event or (lambda kind, info: None)
+    xtc, xtcat, ytr = x_train[continuous_cols].copy(), x_train[categorical_cols].copy(), y_train
+    xec, xecat, yte = x_test[continuous_cols].copy(), x_test[categorical_cols].copy(), y_test
+    clip_cols: List[str] = []
+    power_cols: List[str] = []
+    rows_to_remove: set = set()
+    removed_err = 0
+    for col in continuous_cols:
+        cfg = choices.get(col, {"rule": "", "action": "none", "yj": False})
+        if cfg["rule"].strip():
+            conditions, _ = parse_removal_conditions(cfg["rule"])
+            bad_tr = rows_matching_any_condition(xtc[col], conditions)
+            bad_te = rows_matching_any_condition(xec[col], conditions)
+            if bad_tr.sum() + bad_te.sum() > 0:
+                keep_tr, keep_te = ~bad_tr, ~bad_te
+                if keep_all_test_rows:
+                    keep_te = pd.Series(True, index=bad_te.index)
+                removed_err += int(bad_tr.sum())
+                tell("rule", {"column": col, "rule": cfg["rule"], "train": int(bad_tr.sum()), "test": int(bad_te.sum()),
+                              "before": len(xtc), "index": bad_tr.index[bad_tr]})
+                xtcat, ytr, xtc = xtcat[keep_tr].copy(), select_rows_by_keep_mask(ytr, keep_tr), xtc[keep_tr].copy()
+                xecat, yte, xec = xecat[keep_te].copy(), select_rows_by_keep_mask(yte, keep_te), xec[keep_te].copy()
+            else:
+                tell("rule_no_match", {"column": col, "rule": cfg["rule"]})
+        lower, upper = xtc[col].quantile(0.01), xtc[col].quantile(0.99)
+        outside = outlier_mask(xtc[col], lower, upper)
+        if cfg["action"] == "clip":
+            clip_cols.append(col)
+            tell("clip", {"column": col, "lower": lower, "upper": upper, "count": int(outside.sum())})
+        elif cfg["action"] == "remove":
+            rows_to_remove |= set(xtc.index[outside])
+            tell("remove", {"column": col, "lower": lower, "upper": upper, "count": int(outside.sum()),
+                            "index": xtc.index[outside]})
+        if cfg["yj"]:
+            power_cols.append(col)
+            s = xtc[col].clip(lower, upper) if col in clip_cols else xtc[col]
+            try:
+                after = skew_after_yeo_johnson(s)
+            except Exception:
+                after = float("nan")
+            tell("yeo_johnson", {"column": col, "before": s.skew(), "after": after})
+    if rows_to_remove:
+        keep = pd.Series(~xtc.index.isin(rows_to_remove), index=xtc.index)
+        xtc, xtcat, ytr = xtc[keep].copy(), xtcat[keep].copy(), select_rows_by_keep_mask(ytr, keep)
+    xtc, xtcat, xec, xecat, ytr, yte = reset_row_indexes_for_alignment(xtc, xtcat, xec, xecat, ytr, yte)
+    return {"x_train_con": xtc, "x_train_cat": xtcat, "y_train": ytr, "x_test_con": xec, "x_test_cat": xecat,
+            "y_test": yte, "clip_cols": clip_cols, "power_cols": power_cols,
+            "error_rows": removed_err, "outlier_rows": len(rows_to_remove)}
+
+
+# =====================================================================================
 #  STAGE 1 - LOAD THE DATA, REVIEW THE COLUMNS, CREATE NEW COLUMNS
 # =====================================================================================
 
@@ -307,10 +463,27 @@ def print_extra_regression_metrics_and_plots(y_true: np.ndarray, pred: np.ndarra
 # INPUT   : file_path (str) - path of the CSV file, e.g. "mental_health_score.csv"
 # OUTPUT  : pd.DataFrame    - the raw, untouched table. The LAST column is the target.
 # ------------------------------------------------------------------------------------
+# >>> [load_csv_dataset] Load the CSV file into a table (the last column is the target)
 @log_pipeline_step("Load the CSV file into a table (the last column is the target)")
-def load_csv_dataset(file_path: str) -> pd.DataFrame:
-    return pd.read_csv(file_path)
+def load_csv_dataset(file_path: str, keep_as_text_cols: Optional[List[str]] = None) -> pd.DataFrame:
+    df = pd.read_csv(file_path)
+    keep = [c for c in (keep_as_text_cols or []) if c in df.columns]
+    if keep:      # in these columns, words like NA are real answers: only empty cells stay missing
+        text = pd.read_csv(file_path, usecols=keep, keep_default_na=False, na_values=[""])
+        for c in keep:
+            df[c] = text[c]
+    return df
 
+
+# >>> [find_na_words_in_file] Finds words such as NA that pandas reads as missing
+def find_na_words_in_file(file_path: str) -> pd.DataFrame:
+    """Which cells hold words that pandas would silently turn into missing values (not logged: it only reads)."""
+    raw = pd.read_csv(file_path, dtype=str, keep_default_na=False)
+    rows = []
+    for c in raw.columns:
+        found = raw[c][raw[c].isin(DEFAULT_NA_WORDS)].value_counts()
+        rows += [{"column": c, "word": w, "rows": int(n)} for w, n in found.items()]
+    return pd.DataFrame(rows, columns=["column", "word", "rows"])
 
 # ------------------------------------------------------------------------------------
 # FUNCTION: print_dataset_overview
@@ -323,6 +496,7 @@ def load_csv_dataset(file_path: str) -> pd.DataFrame:
 #           file_path (str)    - the CSV path (used for the name and the size on disk)
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_dataset_overview] Print file name, size, row/column counts and the target column
 @log_pipeline_step("Print file name, size, row/column counts and the target column")
 def print_dataset_overview(df: pd.DataFrame, file_path: str) -> None:
     print("Dataset Summary: ")
@@ -346,6 +520,7 @@ def print_dataset_overview(df: pd.DataFrame, file_path: str) -> None:
 #           table and again on the test table, so both get the same change.
 # INPUT   : df (pd.DataFrame), col (str), dtype_name (str: float/integer/boolean/bool)
 # OUTPUT  : bool - False when the type name is unknown
+# >>> [convert_column_to_dtype] Convert one column to float, integer or boolean
 @log_pipeline_step("Convert one column to float, integer or boolean")
 def convert_column_to_dtype(df: pd.DataFrame, col: str, dtype_name: str) -> bool:
     if dtype_name == 'float':
@@ -357,7 +532,10 @@ def convert_column_to_dtype(df: pd.DataFrame, col: str, dtype_name: str) -> bool
         else:
             print("  Column has non-numeric values, kept as float.")
     elif dtype_name == 'boolean' or dtype_name == 'bool':
+        before = df[col].notna().sum()
         df[col] = (df[col].astype(str).str.strip().str.lower().map({'true': True, 'false': False, '1': True, '0': False, 'yes': True, 'no': False}))
+        if df[col].notna().sum() < before:
+            print(f"  Warning: {before - df[col].notna().sum()} values in '{col}' became missing.")
     else:
         print("Invalid datatype")
         return False
@@ -369,6 +547,7 @@ def convert_column_to_dtype(df: pd.DataFrame, col: str, dtype_name: str) -> bool
 #           change into the notebook (edit_recipe) for the test table.
 # INPUT   : df (pd.DataFrame), col (str), edit_recipe (Dict[str, Any])
 # OUTPUT  : bool - False when the user typed an unknown type
+# >>> [convert_column_dtype_interactively] Ask the user whether to convert a text column to float/integer/boolean
 @log_pipeline_step("Ask the user whether to convert a text column to float/integer/boolean")
 def convert_column_dtype_interactively(df: pd.DataFrame, col: str, edit_recipe: Dict[str, Any]) -> bool:
     choice = input("Want to change the datatype of the column?(y/N): ").strip().lower()
@@ -391,6 +570,7 @@ def convert_column_dtype_interactively(df: pd.DataFrame, col: str, edit_recipe: 
 # INPUT   : values (pd.Series), delimiter (str), n_parts (int)
 # OUTPUT  : pd.DataFrame - one column per piece (labelled 0, 1, 2, ...)
 
+# >>> [cut_text_column_from_right] Cut a text column into pieces from the left or the right at one or several delimiters
 @log_pipeline_step("Cut a text column into pieces from the left or the right at one or several delimiters")
 def cut_text_column_from_right(values: pd.Series, delimiter: Union[str, List[str]], n_parts: int,
                                from_right: bool = True) -> pd.DataFrame:
@@ -426,6 +606,29 @@ def cut_text_column_from_right(values: pd.Series, delimiter: Union[str, List[str
     parts = parts.apply(lambda piece: piece.str.strip())
     return parts.mask((parts == "").fillna(False))
 
+# >>> [extract_regex_groups] Extract the capture groups of a regular expression from a text column
+@log_pipeline_step("Extract the capture groups of a regular expression from a text column")
+def extract_regex_groups(values: pd.Series, pattern: str) -> pd.DataFrame:
+    # one column per capture group (labelled 0, 1, 2, ...); rows that do not match stay empty
+    parts = values.astype("string").str.extract(pattern, expand=True)
+    parts.columns = range(parts.shape[1])
+    parts = parts.apply(lambda piece: piece.str.strip())
+    return parts.mask((parts == "").fillna(False))
+
+
+# >>> [extract_column_with_regex] Replace a text column by new columns holding the parts matched by a regular expression
+@log_pipeline_step("Replace a text column by new columns holding the parts matched by a regular expression")
+def extract_column_with_regex(df: pd.DataFrame, col: str, pattern: str, new_names: List[str],
+                              drop_original: bool, fill_value: Optional[str] = None) -> None:
+    parts = extract_regex_groups(df[col], pattern)
+    position = df.columns.get_loc(col) + 1
+    for i, name in enumerate(new_names):
+        piece = parts[i]
+        if fill_value not in (None, ""):
+            piece = piece.fillna(fill_value)
+        df.insert(position + i, name, piece)
+    if drop_original:
+        df.drop(columns=[col], inplace=True)
 
 # FUNCTION: split_column_into_parts
 # PURPOSE : Replaces one text column by several new columns. Used on the training table
@@ -437,6 +640,7 @@ def cut_text_column_from_right(values: pd.Series, delimiter: Union[str, List[str
 # INPUT   : df (pd.DataFrame, changed in place), col (str), delimiter (str), n_parts (int),
 #           new_names (List[str]), drop_original (bool)
 # OUTPUT  : None
+# >>> [split_column_into_parts] Replace a text column by several columns, one for each piece between the delimiters
 @log_pipeline_step("Replace a text column by several columns, one for each piece between the delimiters")
 def split_column_into_parts(
         df: pd.DataFrame, col: str, delimiter: Union[str, List[str]], n_parts: int,
@@ -459,6 +663,7 @@ def split_column_into_parts(
 #   4. Create the columns and write the split into edit_recipe (repeated on the test table).
 # INPUT   : df (pd.DataFrame, changed in place), col (str), edit_recipe (Dict[str, Any])
 # OUTPUT  : Tuple[List[str], bool] - (names of the new columns, True if the original was removed)
+# >>> [split_column_by_delimiter_interactively] Ask the user whether to split a text column into several columns at a delimiter
 @log_pipeline_step("Ask the user whether to split a text column into several columns at a delimiter")
 def split_column_by_delimiter_interactively(
         df: pd.DataFrame, col: str, edit_recipe: Dict[str, Any]) -> Tuple[List[str], bool]:
@@ -506,6 +711,7 @@ def split_column_by_delimiter_interactively(
 #           convert or drop it. Every edit is written into edit_recipe.
 # INPUT   : df (pd.DataFrame), edit_recipe (Dict[str, Any])
 # OUTPUT  : pd.DataFrame - the table after the user's edits
+# >>> [review_columns_interactively] Go through each column: offer splitting, show type/nulls/uniques, offer conversion and dropping
 @log_pipeline_step("Go through each column: offer splitting, show type/nulls/uniques, offer conversion and dropping")
 def review_columns_interactively(df: pd.DataFrame, edit_recipe: Dict[str, Any]) -> pd.DataFrame:
     columns_to_review = list(df.columns)
@@ -550,6 +756,7 @@ def review_columns_interactively(df: pd.DataFrame, edit_recipe: Dict[str, Any]) 
 # INPUT   : df (pd.DataFrame) - the table after column review
 # OUTPUT  : bool - True for Standard mode, False for Exhaustive mode
 # ------------------------------------------------------------------------------------
+# >>> [preview_data_and_choose_execution_mode] Show a data preview and ask for Standard or Exhaustive execution mode
 @log_pipeline_step("Show a data preview and ask for Standard or Exhaustive execution mode")
 def preview_data_and_choose_execution_mode(df: pd.DataFrame) -> bool:
     print()
@@ -563,7 +770,7 @@ def preview_data_and_choose_execution_mode(df: pd.DataFrame) -> bool:
     print('Standard mode uses dynamic logic for k fold cross validation:("if N(no. of rows)<10,000-> uses 5-fold, if 10,000 <= N < 50,000 -> uses 3-fold, if N >= 50,000 -> splits the data in 80,20 ratio") and Exhaustive uses 5-fold for every model irrespective of the size of the dataset.')
     temp = input("Select Execution Mode(Standard[s]/Exhaustive[e]): ")
     param = False
-    if temp == "s":
+    if temp.strip().lower() == "s":
         param = True
     return param
 
@@ -581,6 +788,7 @@ def preview_data_and_choose_execution_mode(df: pd.DataFrame) -> bool:
 # OUTPUT  : Tuple[pd.DataFrame, bool] - (table after the user's edits,
 #                                        True if Standard mode was chosen)
 # ------------------------------------------------------------------------------------
+# >>> [summarize_dataset_and_choose_execution_mode] Summarize the dataset, let the user fix/drop columns, choose execution mode
 @log_pipeline_step("Summarize the dataset, let the user fix/drop columns, choose execution mode")
 def summarize_dataset_and_choose_execution_mode(
         df: pd.DataFrame, file_path: str, edit_recipe: Dict[str, Any]) -> Tuple[pd.DataFrame, bool]:
@@ -604,6 +812,7 @@ def summarize_dataset_and_choose_execution_mode(
 # INPUT   : df (pd.DataFrame) - the table (the last column is the target)
 # OUTPUT  : pd.DataFrame      - the table with the new columns added
 # ------------------------------------------------------------------------------------
+# >>> [create_new_columns_from_formulas_interactively] Optionally create new columns from user formulas (feature engineering)
 @log_pipeline_step("Optionally create new columns from user formulas (feature engineering)")
 def create_new_columns_from_formulas_interactively(df: pd.DataFrame, edit_recipe: Dict[str, Any]) -> pd.DataFrame:
     if input("Do you want to construct a new column from existing columns?(y/N): ").strip().lower() != 'y':
@@ -614,10 +823,14 @@ def create_new_columns_from_formulas_interactively(df: pd.DataFrame, edit_recipe
     while True:
         new_column = input("Enter the name of the new column: ").strip()
         formula = input("Enter the formula for the new column(ex: x*y*z): ").strip()
-        tree = ast.parse(formula, mode='eval')
-        all_sources |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        df.insert(len(df.columns) - 1, new_column, df.eval(formula))
-        edit_recipe["new_columns"].append((new_column, formula))
+        try:
+            tree = ast.parse(formula, mode='eval')
+            df.insert(len(df.columns) - 1, new_column, df.eval(formula))
+        except Exception as error:
+            print(f"  Could not create the column: {error}")
+        else:
+            all_sources |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            edit_recipe["new_columns"].append((new_column, formula))
         if input("Do you want to add another column?(y/N): ").strip().lower() != 'y':
             break
 
@@ -632,6 +845,7 @@ def create_new_columns_from_formulas_interactively(df: pd.DataFrame, edit_recipe
 # PURPOSE : Finds out whether the user has a separate CSV file for the test data.
 # INPUT   : (none)
 # OUTPUT  : Optional[str] - the test file path, or None when there is no test file
+# >>> [ask_for_separate_test_file_path] Ask whether the user has a separate test CSV file and where it is
 @log_pipeline_step("Ask whether the user has a separate test CSV file and where it is")
 def ask_for_separate_test_file_path() -> Optional[str]:
     if input("Do you have a separate CSV file for the test data? (y/N): ").strip().lower() != "y":
@@ -655,6 +869,7 @@ def ask_for_separate_test_file_path() -> Optional[str]:
 #           train_df (pd.DataFrame)      - training table after all edits
 #           edit_recipe (Dict[str, Any]) - the notebook of edits
 # OUTPUT  : pd.DataFrame - the test table, ready for the same processing as train
+# >>> [apply_train_edits_to_test_table] Repeat the training-table edits (type changes, dropped columns, new columns) on the test table
 @log_pipeline_step("Repeat the training-table edits (type changes, dropped columns, new columns) on the test table")
 def apply_train_edits_to_test_table(
         test_df: pd.DataFrame, train_df: pd.DataFrame, edit_recipe: Dict[str, Any]) -> pd.DataFrame:
@@ -665,7 +880,10 @@ def apply_train_edits_to_test_table(
         if split["column"] in test_df.columns:
             split_column_into_parts(test_df, split["column"], split["delimiter"], split["n_parts"],
                                     split["new_columns"], split["drop_original"], split.get("from_right", True))
-
+    for rx in edit_recipe.get("regex_extractions", []):
+        if rx["column"] in test_df.columns:
+            extract_column_with_regex(test_df, rx["column"], rx["pattern"], rx["new_columns"],
+                                      rx["drop_original"], rx.get("fill_value"))
     for col, dtype_name in edit_recipe["dtype_conversions"].items():
         if col in test_df.columns:
             convert_column_to_dtype(test_df, col, dtype_name)
@@ -707,20 +925,17 @@ def apply_train_edits_to_test_table(
 # INPUT   : df (pd.DataFrame) - the table (the last column is the target)
 # OUTPUT  : str - "classification" or "regression"
 # ------------------------------------------------------------------------------------
+# >>> [detect_problem_type_from_target] Decide regression vs classification from the target column
 @log_pipeline_step("Decide regression vs classification from the target column")
 def detect_problem_type_from_target(df: pd.DataFrame) -> str:
     target = df.columns[-1]
     y = df[target].dropna()
-    n_unique = y.nunique()
-    is_text = (pd.api.types.is_object_dtype(y) or pd.api.types.is_string_dtype(y)
-               or isinstance(y.dtype, pd.CategoricalDtype))
-    if is_text or pd.api.types.is_bool_dtype(y):
-        return "classification"
-    if n_unique <= 15 and n_unique / len(y) <= 0.3:
+    task, ambiguous, n_unique = describe_target_type(y)
+    if ambiguous:
         ans = input(f"Target '{target}' is numeric with only {n_unique} distinct values. "
                     "Treat it as classification? (Y/n): ").strip().lower()
         return "regression" if ans == "n" else "classification"
-    return "regression"
+    return task
 
 
 # =====================================================================================
@@ -742,6 +957,7 @@ def detect_problem_type_from_target(df: pd.DataFrame) -> str:
 #           target_col (str)   - name of the target column
 # OUTPUT  : pd.DataFrame       - the table without rows that have no target
 # ------------------------------------------------------------------------------------
+# >>> [drop_rows_with_missing_target] Remove rows whose target value is missing
 @log_pipeline_step("Remove rows whose target value is missing")
 def drop_rows_with_missing_target(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
     return df.dropna(subset=[target_col])
@@ -758,6 +974,7 @@ def drop_rows_with_missing_target(df: pd.DataFrame, target_col: str) -> pd.DataF
 #           target_col (str)   - target column (never listed)
 # OUTPUT  : List[str]          - names of the columns to drop
 # ------------------------------------------------------------------------------------
+# >>> [find_index_like_and_mostly_null_columns] Find row-number (index) columns and columns with more than 40% missing values
 @log_pipeline_step("Find row-number (index) columns and columns with more than 40% missing values")
 def find_index_like_and_mostly_null_columns(df: pd.DataFrame, target_col: str) -> List[str]:
     feats = [c for c in get_column_names(df) if c != target_col]
@@ -771,7 +988,7 @@ def find_index_like_and_mostly_null_columns(df: pd.DataFrame, target_col: str) -
     ]
 
     # columns with more than 40% nulls
-    null_col = [c for c in feats if df[c].isnull().mean() > 0.4]
+    null_col = [c for c in feats if df[c].isnull().mean() > MISSING_COLUMN_LIMIT]
 
     return columns_to_delete + null_col
 
@@ -786,6 +1003,7 @@ def find_index_like_and_mostly_null_columns(df: pd.DataFrame, target_col: str) -
 #           columns_to_drop (List[str]) - names to remove
 # OUTPUT  : pd.DataFrame               - the table without those columns
 # ------------------------------------------------------------------------------------
+# >>> [drop_columns_if_present] Drop the listed columns (names not in the table are ignored)
 @log_pipeline_step("Drop the listed columns (names not in the table are ignored)")
 def drop_columns_if_present(df: pd.DataFrame, columns_to_drop: List[str]) -> pd.DataFrame:
     return df.drop(columns=[c for c in columns_to_drop if c in df.columns])
@@ -802,6 +1020,7 @@ def drop_columns_if_present(df: pd.DataFrame, columns_to_drop: List[str]) -> pd.
 #           target_col (str)   - target column (never listed)
 # OUTPUT  : List[str]          - names of the duplicate columns
 # ------------------------------------------------------------------------------------
+# >>> [find_duplicate_columns] Find columns that are exact copies of another column
 @log_pipeline_step("Find columns that are exact copies of another column")
 def find_duplicate_columns(df: pd.DataFrame, target_col: str) -> List[str]:
     return [c for c in df.columns[df.T.duplicated()] if c != target_col]
@@ -815,6 +1034,7 @@ def find_duplicate_columns(df: pd.DataFrame, target_col: str) -> List[str]:
 # INPUT   : df (pd.DataFrame) - the training table
 # OUTPUT  : pd.DataFrame      - the table without those rows
 # ------------------------------------------------------------------------------------
+# >>> [remove_rows_with_over_30_percent_missing] Remove rows where more than 30% of the columns are missing
 @log_pipeline_step("Remove rows where more than 30% of the columns are missing")
 def remove_rows_with_over_30_percent_missing(df: pd.DataFrame) -> pd.DataFrame:
     return df[df.isna().mean(axis=1) <= 0.3].copy()
@@ -831,6 +1051,7 @@ def remove_rows_with_over_30_percent_missing(df: pd.DataFrame) -> pd.DataFrame:
 # INPUT   : df (pd.DataFrame) - the training table
 # OUTPUT  : pd.DataFrame      - the table, possibly without rows that had gaps
 # ------------------------------------------------------------------------------------
+# >>> [remove_rows_with_any_missing_if_under_5_percent] Delete rows with any missing value when they are fewer than 5% of all rows
 @log_pipeline_step("Delete rows with any missing value when they are fewer than 5% of all rows")
 def remove_rows_with_any_missing_if_under_5_percent(df: pd.DataFrame) -> pd.DataFrame:
     if df.isna().any(axis=1).mean() < 0.05:
@@ -852,6 +1073,7 @@ def remove_rows_with_any_missing_if_under_5_percent(df: pd.DataFrame) -> pd.Data
 #           target_col (str)   - name of the class column
 # OUTPUT  : pd.DataFrame       - the table after removing rare classes
 # ------------------------------------------------------------------------------------
+# >>> [handle_rare_classes_in_classification_target] Remove or keep classes that have too few rows (classification only)
 @log_pipeline_step("Remove or keep classes that have too few rows (classification only)")
 def handle_rare_classes_in_classification_target(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
     y = df[target_col]
@@ -872,7 +1094,7 @@ def handle_rare_classes_in_classification_target(df: pd.DataFrame, target_col: s
               "Dropping them means the model can never predict them.")
         choice = input("[k]eep them / [d]rop those rows (default k): ").strip().lower()
         if choice == "d":
-            df = df[~df[target_col].isin(rare)].copy()
+            df = remove_rare_classes(df, target_col, drop_small=True)
 
     if df[target_col].nunique() < 2:
         raise ValueError("Pipeline Halted: need at least 2 classes after cleaning.")
@@ -888,6 +1110,7 @@ def handle_rare_classes_in_classification_target(df: pd.DataFrame, target_col: s
 # INPUT   : df (pd.DataFrame) - the table
 # OUTPUT  : pd.DataFrame      - the table with numeric date parts instead of dates
 # ------------------------------------------------------------------------------------
+# >>> [expand_datetime_columns_into_parts] Replace each date/time column by year, month, day, hour, minute, second columns
 @log_pipeline_step("Replace each date/time column by year, month, day, hour, minute, second columns")
 def expand_datetime_columns_into_parts(df: pd.DataFrame) -> pd.DataFrame:
     for col in df.select_dtypes(include=["datetime", "datetimetz"]).columns:
@@ -906,6 +1129,7 @@ def expand_datetime_columns_into_parts(df: pd.DataFrame) -> pd.DataFrame:
 #           target_col (str)   - target column (never listed)
 # OUTPUT  : List[str]          - names of the constant columns
 # ------------------------------------------------------------------------------------
+# >>> [find_constant_columns] Find columns that contain only one value
 @log_pipeline_step("Find columns that contain only one value")
 def find_constant_columns(df: pd.DataFrame, target_col: str) -> List[str]:
     feats = [c for c in get_column_names(df) if c != target_col]
@@ -920,6 +1144,7 @@ def find_constant_columns(df: pd.DataFrame, target_col: str) -> List[str]:
 # INPUT   : df (pd.DataFrame) - the table
 # OUTPUT  : pd.DataFrame      - the table without repeated rows
 # ------------------------------------------------------------------------------------
+# >>> [remove_duplicate_rows] Remove rows that are exact duplicates
 @log_pipeline_step("Remove rows that are exact duplicates")
 def remove_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop_duplicates()
@@ -933,6 +1158,7 @@ def remove_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
 # INPUT   : df (pd.DataFrame) - the cleaned training table
 # OUTPUT  : None (raises ValueError when the table is too small)
 # ------------------------------------------------------------------------------------
+# >>> [ensure_dataset_has_enough_rows] Stop with an error if fewer than 30 clean rows remain
 @log_pipeline_step("Stop with an error if fewer than 30 clean rows remain")
 def ensure_dataset_has_enough_rows(df: pd.DataFrame) -> None:
     if count_rows(df) < 30:
@@ -949,6 +1175,7 @@ def ensure_dataset_has_enough_rows(df: pd.DataFrame) -> None:
 #           target_col (str)   - name of the target column
 # OUTPUT  : Tuple[pd.DataFrame, pd.Series] - (features x, target y)
 # ------------------------------------------------------------------------------------
+# >>> [split_features_and_target] Separate the feature columns (x) from the target column (y)
 @log_pipeline_step("Separate the feature columns (x) from the target column (y)")
 def split_features_and_target(df: pd.DataFrame, target_col: str) -> Tuple[pd.DataFrame, pd.Series]:
     df = df.reset_index(drop=True)
@@ -980,6 +1207,7 @@ def split_features_and_target(df: pd.DataFrame, target_col: str) -> Tuple[pd.Dat
 #           task (str)                       - "regression" or "classification"
 # OUTPUT  : Tuple[pd.DataFrame, pd.Series, List[str]] - (x, y, columns dropped)
 # ------------------------------------------------------------------------------------
+# >>> [clean_dataset_and_split_features_target] Clean the table (drop useless columns/rows) and split it into features x and target y
 @log_pipeline_step("Clean the table (drop useless columns/rows) and split it into features x and target y")
 def clean_dataset_and_split_features_target(
         df: pd.DataFrame,
@@ -1051,6 +1279,7 @@ def clean_dataset_and_split_features_target(
 #                                              as categories (default 15)
 # OUTPUT  : Tuple[List[str], List[str]]      - (continuous columns, categorical columns)
 # ------------------------------------------------------------------------------------
+# >>> [separate_continuous_and_categorical_columns] Sort feature columns into continuous (numeric) and categorical
 @log_pipeline_step("Sort feature columns into continuous (numeric) and categorical")
 def separate_continuous_and_categorical_columns(x: pd.DataFrame, threshold: int = 15) -> Tuple[List[str], List[str]]:
     categorical_cols = []
@@ -1089,6 +1318,7 @@ def separate_continuous_and_categorical_columns(x: pd.DataFrame, threshold: int 
 # OUTPUT  : Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]
 #           (x_train, x_test, y_train, y_test)
 # ------------------------------------------------------------------------------------
+# >>> [split_into_train_and_test_sets] Split the data into a training set and a hidden test set (80/20 or a separate test file)
 @log_pipeline_step("Split the data into a training set and a hidden test set (80/20 or a separate test file)")
 def split_into_train_and_test_sets(
         x: pd.DataFrame,
@@ -1130,6 +1360,7 @@ def split_into_train_and_test_sets(
 # OUTPUT  : Tuple[pd.DataFrame, pd.Series, pd.Series, LabelEncoder]
 #           (x_test, y_train as numbers, y_test as numbers, the fitted label encoder)
 # ------------------------------------------------------------------------------------
+# >>> [encode_classification_target_labels] Convert class names in the target into numbers 0..k-1 (learned on train only)
 @log_pipeline_step("Convert class names in the target into numbers 0..k-1 (learned on train only)")
 def encode_classification_target_labels(
         x_test: pd.DataFrame,
@@ -1163,6 +1394,7 @@ def encode_classification_target_labels(
 #           note (str)         - text added to the titles, e.g. " (after clipping)"
 # OUTPUT  : Tuple[float, float] - (lower red line, upper red line)
 # ------------------------------------------------------------------------------------
+# >>> [plot_histogram_and_boxplot_with_percentile_bounds] Plot a histogram and box plot of one column with its 1%/99% red lines and skewness
 @log_pipeline_step("Plot a histogram and box plot of one column with its 1%/99% red lines and skewness")
 def plot_histogram_and_boxplot_with_percentile_bounds(
         values: pd.Series, column_name: str, note: str = "") -> Tuple[float, float]:
@@ -1206,6 +1438,7 @@ def plot_histogram_and_boxplot_with_percentile_bounds(
 #           keep_mask (pd.Series)                 - True for rows to keep
 # OUTPUT  : Union[pd.Series, np.ndarray]          - the kept target values
 # ------------------------------------------------------------------------------------
+# >>> [select_rows_by_keep_mask] Keep only the target values of the rows marked True in a mask
 @log_pipeline_step("Keep only the target values of the rows marked True in a mask")
 def select_rows_by_keep_mask(target: Union[pd.Series, np.ndarray], keep_mask: pd.Series) -> Union[pd.Series, np.ndarray]:
     return target[keep_mask] if isinstance(target, pd.Series) else target[keep_mask.to_numpy()]
@@ -1222,6 +1455,7 @@ def select_rows_by_keep_mask(target: Union[pd.Series, np.ndarray], keep_mask: pd
 #           threshold_value (float) - the number to compare with
 # OUTPUT  : pd.Series           - True for rows that match
 # ------------------------------------------------------------------------------------
+# >>> [rows_matching_condition] Mark the rows whose value satisfies a comparison like '< 0'
 @log_pipeline_step("Mark the rows whose value satisfies a comparison like '< 0'")
 def rows_matching_condition(values: pd.Series, operator: str, threshold_value: float) -> pd.Series:
     s, op, v = values, operator, threshold_value
@@ -1240,6 +1474,7 @@ def rows_matching_condition(values: pd.Series, operator: str, threshold_value: f
 # OUTPUT  : Tuple[List[Tuple[str, float]], bool] - (list of (operator, number), True if
 #           every piece was understood)
 # ------------------------------------------------------------------------------------
+# >>> [parse_removal_conditions] Read the user's text like '<0, >100' into a list of (operator, number) conditions
 @log_pipeline_step("Read the user's text like '<0, >100' into a list of (operator, number) conditions")
 def parse_removal_conditions(text: str) -> Tuple[List[Tuple[str, float]], bool]:
     conditions, valid = [], bool(text)
@@ -1276,6 +1511,7 @@ def parse_removal_conditions(text: str) -> Tuple[List[Tuple[str, float]], bool]:
 # OUTPUT  : Tuple of 8 - (x_train_con, x_train_cat, y_train, x_test_con, x_test_cat,
 #                         y_test, lower, upper), after any removal
 # ------------------------------------------------------------------------------------
+# >>> [remove_out_of_range_rows_interactively] Optionally delete rows with error / out-of-range values in one column (train and test)
 @log_pipeline_step("Optionally delete rows with error / out-of-range values in one column (train and test)")
 def remove_out_of_range_rows_interactively(
         col: str,
@@ -1293,11 +1529,8 @@ def remove_out_of_range_rows_interactively(
         if not valid or not conditions:
             print("  could not read the condition, skipping this step.")
         else:
-            bad_train = pd.Series(False, index=x_train_con.index)
-            bad_test = pd.Series(False, index=x_test_con.index)
-            for op, v in conditions:
-                bad_train |= rows_matching_condition(x_train_con[col], op, v)   # NaN never matches, so nulls are kept
-                bad_test |= rows_matching_condition(x_test_con[col], op, v)
+            bad_train = rows_matching_any_condition(x_train_con[col], conditions)
+            bad_test = rows_matching_any_condition(x_test_con[col], conditions)
 
             print(f"  matches {bad_train.sum()} of {len(bad_train)} train rows "
                   f"({100 * bad_train.mean():.2f}%) and {bad_test.sum()} of {len(bad_test)} test rows")
@@ -1338,6 +1571,7 @@ def remove_out_of_range_rows_interactively(
 # OUTPUT  : Tuple of 8 - (x_train_con, x_train_cat, y_train, x_test_con, x_test_cat,
 #           y_test, clip_cols, power_cols)
 # ------------------------------------------------------------------------------------
+# >>> [handle_outliers_and_skewness_interactively] Go through every continuous column: remove errors, then choose clipping / row removal / skew reduction
 @log_pipeline_step("Go through every continuous column: remove errors, then choose clipping / row removal / skew reduction")
 def handle_outliers_and_skewness_interactively(
         x_train_con: pd.DataFrame, x_train_cat: pd.DataFrame, y_train: pd.Series,
@@ -1367,7 +1601,7 @@ def handle_outliers_and_skewness_interactively(
         if choice == "c":
             clip_cols.append(col)
         elif choice == "r":
-            out_mask = (x_train_con[col] < lower) | (x_train_con[col] > upper)
+            out_mask = outlier_mask(x_train_con[col], lower, upper)
             print(f"  {out_mask.sum()} of {len(out_mask)} train rows ({100 * out_mask.mean():.2f}%) "
                   "lie outside the red lines (the test set is not touched).")
             if out_mask.sum() > 0 and input("  Remove them? [y/N]: ").strip().lower() in ("y", "yes"):
@@ -1375,10 +1609,8 @@ def handle_outliers_and_skewness_interactively(
 
         # 3) Yeo-Johnson: also only RECORDED here and fitted later inside the pipeline
         s = x_train_con[col].clip(lower, upper) if col in clip_cols else x_train_con[col]
-        values = s.dropna().astype(float).to_frame()
-        transformer = PowerTransformer(method="yeo-johnson").fit(values)
         old_skew = s.skew()
-        new_skew = pd.Series(transformer.transform(values).ravel()).skew()
+        new_skew = skew_after_yeo_johnson(s)
         print(f"  Yeo-Johnson would change the skew of '{col}': {old_skew:.2f} -> {new_skew:.2f}")
         if input(f"Apply Yeo-Johnson to '{col}'? [y/N]: ").strip().lower() in ("y", "yes"):
             power_cols.append(col)
@@ -1408,6 +1640,7 @@ def handle_outliers_and_skewness_interactively(
 # INPUT   : *objects (Any) - any number of DataFrames / Series
 # OUTPUT  : Tuple[Any, ...] - the same objects, in the same order, renumbered
 # ------------------------------------------------------------------------------------
+# >>> [reset_row_indexes_for_alignment] Renumber the rows of several tables so they stay aligned
 @log_pipeline_step("Renumber the rows of several tables so they stay aligned")
 def reset_row_indexes_for_alignment(*objects: Any) -> Tuple[Any, ...]:
     return tuple(obj.reset_index(drop=True) if hasattr(obj, "reset_index") else obj for obj in objects)
@@ -1421,6 +1654,7 @@ def reset_row_indexes_for_alignment(*objects: Any) -> Tuple[Any, ...]:
 # INPUT   : (none)
 # OUTPUT  : str - "1" (one-hot), "2" (ordinal) or "3" (target encoding)
 # ------------------------------------------------------------------------------------
+# >>> [ask_categorical_encoding_choice] Ask which encoding to use: 1 = one-hot, 2 = ordinal, 3 = target encoding
 @log_pipeline_step("Ask which encoding to use: 1 = one-hot, 2 = ordinal, 3 = target encoding")
 def ask_categorical_encoding_choice(allow_target_encoding: bool = True) -> str:
     allowed = ("1", "2", "3") if allow_target_encoding else ("1", "2")
@@ -1441,6 +1675,7 @@ def ask_categorical_encoding_choice(allow_target_encoding: bool = True) -> str:
 # INPUT   : col (str), n_unique (int)
 # OUTPUT  : bool - True if the user wants to continue with ordinal encoding
 # ------------------------------------------------------------------------------------
+# >>> [confirm_ordinal_encoding] Warn that ordinal encoding invents an order and ask the user to confirm
 @log_pipeline_step("Warn that ordinal encoding invents an order and ask the user to confirm")
 def confirm_ordinal_encoding(col: str, n_unique: int) -> bool:
     print(f"\n  ⚠ Ordinal encoding turns the values of '{col}' into 0, 1, 2, ... in the order you type.")
@@ -1466,6 +1701,7 @@ def confirm_ordinal_encoding(col: str, n_unique: int) -> bool:
 # INPUT   : x_train_combined (pd.DataFrame) - the combined training features
 # OUTPUT  : None (raises ValueError if a non-numeric column remains)
 # ------------------------------------------------------------------------------------
+# >>> [verify_all_feature_columns_are_numeric] Check that every feature column is numeric
 @log_pipeline_step("Check that every feature column is numeric")
 def verify_all_feature_columns_are_numeric(x_train_combined: pd.DataFrame) -> None:
     bad = x_train_combined.select_dtypes(exclude="number").columns.tolist()
@@ -1481,6 +1717,7 @@ MISSING_LABEL = "__MISSING__"
 OTHER_LABEL = "__OTHER__"
 
 
+# >>> [CategoryPreparer] Text categories, missing label, merges rare categories
 class CategoryPreparer(TransformerMixin, BaseEstimator):
     """Makes categories text, shows gaps as __MISSING__, optionally merges rare categories into __OTHER__."""
     def __init__(self, rare_threshold: Optional[float] = None):
@@ -1510,6 +1747,7 @@ class CategoryPreparer(TransformerMixin, BaseEstimator):
         return np.asarray(self.columns_, dtype=object)
 
 
+# >>> [OrderedCategoryEncoder] Ordinal encoding in the user's order
 class OrderedCategoryEncoder(TransformerMixin, BaseEstimator):
     """Ordinal encoding with the order typed by the user. Gaps -> NaN, unknown values -> -1."""
     def __init__(self, orders: Optional[Dict[str, List[str]]] = None):
@@ -1532,6 +1770,7 @@ class OrderedCategoryEncoder(TransformerMixin, BaseEstimator):
         return np.asarray(self.columns_, dtype=object)
 
 
+# >>> [ContinuousPreparer] 1%/99% clipping and Yeo-Johnson
 class ContinuousPreparer(TransformerMixin, BaseEstimator):
     """Clips the chosen columns at their 1%/99% percentiles, then applies Yeo-Johnson to the chosen columns.
     The bounds and the transformers are learned in fit(), so they are stored (bounds_, power_)."""
@@ -1562,6 +1801,7 @@ class ContinuousPreparer(TransformerMixin, BaseEstimator):
         return np.asarray(self.columns_, dtype=object)
 
 
+# >>> [ColumnDropper] Removes columns the user deleted during exploration
 class ColumnDropper(TransformerMixin, BaseEstimator):
     """Removes the processed columns that the user deleted in the exploration stage."""
     def __init__(self, columns: Optional[List[str]] = None):
@@ -1587,6 +1827,7 @@ class ColumnDropper(TransformerMixin, BaseEstimator):
 # INPUT   : col (str), values (pd.Series) - the training values of that column
 # OUTPUT  : List[str] - the values in the order typed by the user
 # ------------------------------------------------------------------------------------
+# >>> [ask_ordinal_order_interactively] Asks the low-to-high order of a column
 def ask_ordinal_order_interactively(col: str, values: pd.Series) -> List[str]:
     present = set(values.dropna().astype(str).unique())
     while True:
@@ -1607,6 +1848,7 @@ def ask_ordinal_order_interactively(col: str, values: pd.Series) -> List[str]:
 #           task (str)
 # OUTPUT  : Dict[str, Any] - {"onehot": [cols], "ordinal": {col: order}, "target": [cols]}
 # ------------------------------------------------------------------------------------
+# >>> [choose_categorical_encodings_interactively] Ask for every categorical column which encoding to use (one-hot / ordinal / target)
 @log_pipeline_step("Ask for every categorical column which encoding to use (one-hot / ordinal / target)")
 def choose_categorical_encodings_interactively(
         categorical_cols: List[str], x_train_cat: pd.DataFrame, y_train: pd.Series, task: str) -> Dict[str, Any]:
@@ -1641,6 +1883,7 @@ def choose_categorical_encodings_interactively(
 #           task (str), has_missing_continuous (bool)
 # OUTPUT  : Pipeline - unfitted; it returns a pandas table with named columns
 # ------------------------------------------------------------------------------------
+# >>> [build_preprocessing_pipeline] Build the preprocessing pipeline from the user's choices
 @log_pipeline_step("Build the preprocessing pipeline from the user's choices")
 def build_preprocessing_pipeline(
         continuous_cols: List[str], clip_cols: List[str], power_cols: List[str],
@@ -1689,6 +1932,7 @@ def build_preprocessing_pipeline(
 # OUTPUT  : ImbPipeline - unfitted. Model settings are reached as "model__<setting>"
 #           (regression: "model__regressor__<setting>")
 # ------------------------------------------------------------------------------------
+# >>> [make_full_model_pipeline] Joins preprocessing, dropper, sampler and model
 def make_full_model_pipeline(preprocessor: Pipeline, dropped_columns: List[str],
                              model: BaseEstimator, sampler: Any = None) -> ImbPipeline:
     # imblearn's Pipeline does not accept a scikit-learn Pipeline as a step, so the steps of the
@@ -1720,12 +1964,17 @@ def make_full_model_pipeline(preprocessor: Pipeline, dropped_columns: List[str],
 # OUTPUT  : Tuple of 9 - (x_train_raw, x_test_raw, x_train_proc, x_test_proc, y_train,
 #           y_test, label_encoder (None for regression), preprocessor, drop_cols)
 # ------------------------------------------------------------------------------------
+# >>> [prepare_dataset_for_modeling] Run the data preparation: clean, split, collect the user's choices, build and fit the preprocessing pipeline
 @log_pipeline_step("Run the data preparation: clean, split, collect the user's choices, build and fit the preprocessing pipeline")
 def prepare_dataset_for_modeling(
         df: pd.DataFrame,
         df2: Optional[pd.DataFrame] = None,
         task: str = "regression",
         test_has_target: bool = True) -> Tuple[Any, ...]:
+    # split BEFORE cleaning, so test rows do not influence the cleaning
+    if df2 is None:
+        df, df2 = split_raw_data_before_cleaning(df, task)
+
     x, y, drop_cols = clean_dataset_and_split_features_target(df, task=task)
     continuous_cols, categorical_cols = separate_continuous_and_categorical_columns(x)
     x_train, x_test, y_train, y_test = split_into_train_and_test_sets(
@@ -1771,6 +2020,7 @@ def prepare_dataset_for_modeling(
 # FUNCTION: prepare_data_for_regression
 # PURPOSE : Data preparation for a numeric target (runs prepare_dataset_for_modeling with task="regression").
 # OUTPUT  : same 9 values as prepare_dataset_for_modeling (the label encoder is None)
+# >>> [prepare_data_for_regression] Prepare the data for a regression problem
 @log_pipeline_step("Prepare the data for a regression problem")
 def prepare_data_for_regression(df: pd.DataFrame, df2: Optional[pd.DataFrame] = None,
                                 test_has_target: bool = True) -> Tuple[Any, ...]:
@@ -1780,6 +2030,7 @@ def prepare_data_for_regression(df: pd.DataFrame, df2: Optional[pd.DataFrame] = 
 # FUNCTION: prepare_data_for_classification
 # PURPOSE : Data preparation for a category target (runs prepare_dataset_for_modeling with task="classification").
 # OUTPUT  : same 9 values as prepare_dataset_for_modeling (the label encoder is returned)
+# >>> [prepare_data_for_classification] Prepare the data for a classification problem
 @log_pipeline_step("Prepare the data for a classification problem")
 def prepare_data_for_classification(df: pd.DataFrame, df2: Optional[pd.DataFrame] = None,
                                     test_has_target: bool = True) -> Tuple[Any, ...]:
@@ -1800,6 +2051,7 @@ def prepare_data_for_classification(df: pd.DataFrame, df2: Optional[pd.DataFrame
 #           y_train, y_test (pd.Series)    - targets, train / test
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_processed_data_preview] Print the first rows of the processed training and test tables
 @log_pipeline_step("Print the first rows of the processed training and test tables")
 def print_processed_data_preview(
         x_train: pd.DataFrame, x_test: pd.DataFrame, y_train: pd.Series, y_test: pd.Series) -> None:
@@ -1828,6 +2080,7 @@ def print_processed_data_preview(
 #           task (str)             - "regression" or "classification"
 # OUTPUT  : np.ndarray - the mutual-information score of each feature (same order as the columns)
 # ------------------------------------------------------------------------------------
+# >>> [print_feature_importance_by_mutual_information] Rank the features by mutual information with the target
 @log_pipeline_step("Rank the features by mutual information with the target")
 def print_feature_importance_by_mutual_information(
         x_train: pd.DataFrame, y_train: pd.Series, task: str) -> np.ndarray:
@@ -1860,6 +2113,7 @@ def print_feature_importance_by_mutual_information(
 #           task (str)             - "regression" or "classification"
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_feature_target_correlation_table] Print mutual information and correlation with the target for every feature
 @log_pipeline_step("Print mutual information and correlation with the target for every feature")
 def print_feature_target_correlation_table(
         x_train: pd.DataFrame, y_train: pd.Series, mi_scores: np.ndarray, task: str) -> None:
@@ -1891,6 +2145,7 @@ def print_feature_target_correlation_table(
 #           y_train (pd.Series)    - training target
 # OUTPUT  : None (shows a plot)
 # ------------------------------------------------------------------------------------
+# >>> [plot_training_correlation_heatmap] Draw the correlation heat map of the training features and the target
 @log_pipeline_step("Draw the correlation heat map of the training features and the target")
 def plot_training_correlation_heatmap(x_train: pd.DataFrame, y_train: pd.Series) -> None:
     print("Correlation heat map: ")
@@ -1923,6 +2178,7 @@ def plot_training_correlation_heatmap(x_train: pd.DataFrame, y_train: pd.Series)
 # INPUT   : (none)
 # OUTPUT  : List[str] - the names typed by the user (empty list when the answer is no)
 # ------------------------------------------------------------------------------------
+# >>> [ask_columns_to_drop_interactively] Ask the user which feature columns (if any) to delete after the analysis
 @log_pipeline_step("Ask the user which feature columns (if any) to delete after the analysis")
 def ask_columns_to_drop_interactively() -> List[str]:
     choice = input("Want to delete any column from above analysis?(y/N): ").strip().lower()
@@ -1950,6 +2206,7 @@ def ask_columns_to_drop_interactively() -> List[str]:
 # OUTPUT  : Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, List[str]]
 #           (x_train, x_test, y_train, y_test, names of the dropped columns)
 # ------------------------------------------------------------------------------------
+# >>> [explore_data_and_drop_columns_interactively] Explore the processed data (importance, correlations, heat map) and drop columns on request
 @log_pipeline_step("Explore the processed data (importance, correlations, heat map) and drop columns on request")
 def explore_data_and_drop_columns_interactively(
         x_train: pd.DataFrame, x_test: pd.DataFrame, y_train: pd.Series, y_test: pd.Series,
@@ -1989,6 +2246,7 @@ def explore_data_and_drop_columns_interactively(
 # INPUT   : n_samples (int) - number of training rows
 # OUTPUT  : Dict[str, BaseEstimator] - model name -> unfitted model
 # ------------------------------------------------------------------------------------
+# >>> [build_linear_models_with_cross_validated_regularization] Create Ridge, Lasso, Elastic Net and Polynomial models that tune their own alpha
 @log_pipeline_step("Create Ridge, Lasso, Elastic Net and Polynomial models that tune their own alpha")
 def build_linear_models_with_cross_validated_regularization(n_samples: int) -> Dict[str, BaseEstimator]:
     # inner CV folds: fewer for small data so each fold stays meaningful
@@ -2020,14 +2278,14 @@ def build_linear_models_with_cross_validated_regularization(n_samples: int) -> D
 # PURPOSE : Creates all candidate regression models for the tournament.
 # MAIN TASKS:
 #   1. Collect OLS, the four alpha-tuned linear models, Decision Tree, Random Forest,
-#      Gradient Boosting, Neural Network (MLP), XGBoost, Extra Trees, HistGradientBoosting
-#      and LightGBM.
+#      Gradient Boosting, Neural Network (MLP), XGBoost.
 #   2. Wrap each in TransformedTargetRegressor: the model learns on a Yeo-Johnson
 #      transformed target but predicts on the ORIGINAL scale, so every score is
 #      comparable with the final test score.
 # INPUT   : n_samples (int) - number of training rows
 # OUTPUT  : Dict[str, TransformedTargetRegressor] - model name -> unfitted model
 # ------------------------------------------------------------------------------------
+# >>> [build_regression_model_registry] Create the list of candidate regression models (each wrapped to predict on the original scale)
 @log_pipeline_step("Create the list of candidate regression models (each wrapped to predict on the original scale)")
 def build_regression_model_registry(n_samples: int) -> Dict[str, TransformedTargetRegressor]:
     base = {"OLS Linear Regression": LinearRegression()}
@@ -2065,6 +2323,7 @@ def build_regression_model_registry(n_samples: int) -> Dict[str, TransformedTarg
 # OUTPUT  : Tuple[str, Optional[KFold]] - (name of the strategy, the fold splitter or
 #           None for the single split)
 # ------------------------------------------------------------------------------------
+# >>> [choose_regression_evaluation_strategy] Choose 5-fold, 3-fold or a single split for scoring the regression models
 @log_pipeline_step("Choose 5-fold, 3-fold or a single split for scoring the regression models")
 def choose_regression_evaluation_strategy(
         n_samples: int, standard: bool) -> Tuple[str, Optional[Union[KFold, RepeatedKFold]]]:
@@ -2096,6 +2355,7 @@ def choose_regression_evaluation_strategy(
 # INPUT   : failed (Dict[str, str]) - model name -> reason, n_succeeded (int)
 # OUTPUT  : None (prints; raises RuntimeError when every model failed)
 # ------------------------------------------------------------------------------------
+# >>> [report_failed_models_and_check_any_succeeded] Print the models that failed and stop if none of them worked
 @log_pipeline_step("Print the models that failed and stop if none of them worked")
 def report_failed_models_and_check_any_succeeded(failed: Dict[str, str], n_succeeded: int) -> None:
     if failed:
@@ -2104,6 +2364,45 @@ def report_failed_models_and_check_any_succeeded(failed: Dict[str, str], n_succe
             print(f"  - {name}: {reason}")
     if n_succeeded == 0:
         raise RuntimeError("Pipeline Halted: every candidate model failed (see the reasons above).")    
+
+# >>> [score_regression_models] Score every regression model with cross-validation and rank by R-squared
+@log_pipeline_step("Score every regression model and rank by R-squared")
+def score_regression_models(
+        x_train: pd.DataFrame, y_train: pd.Series, standard: bool, preprocessor: Pipeline,
+        dropped_columns: Optional[List[str]] = None, on_progress: Optional[Callable[..., None]] = None
+        ) -> Tuple[pd.DataFrame, Dict[str, BaseEstimator], Dict[str, str], str]:
+    n_samples = len(x_train)
+    strategy, kf = choose_regression_evaluation_strategy(n_samples, standard)
+    models = {name: make_full_model_pipeline(preprocessor, dropped_columns or [], model)
+              for name, model in build_regression_model_registry(n_samples).items()}
+    if strategy == "single-split":
+        X_tr, X_val, y_tr, y_val = train_test_split(x_train, y_train, test_size=0.20, random_state=42)
+
+    rows, failed = [], {}
+    for i, (name, model) in enumerate(models.items()):
+        if on_progress:
+            on_progress(i, len(models), name)
+        started = time.time()
+        try:
+            if strategy == "single-split":
+                fitted = clone(model).fit(X_tr, y_tr)
+                mean_r2, std_r2 = r2_score(y_val, fitted.predict(X_val)), 0.0
+            else:
+                scores = cross_val_score(model, x_train, y_train, cv=kf, scoring="r2",
+                                         n_jobs=-1, error_score="raise")
+                mean_r2, std_r2 = scores.mean(), scores.std()
+            if not np.isfinite(mean_r2):
+                raise ValueError(f"the score is {mean_r2}")
+        except Exception as error:
+            failed[name] = f"{type(error).__name__}: {str(error)[:200]}"
+            continue
+        rows.append({"model": name, "cv_r2_mean": mean_r2, "cv_r2_std": std_r2,
+                     "seconds": round(time.time() - started, 1)})
+
+    report_failed_models_and_check_any_succeeded(failed, len(rows))
+    leaderboard = pd.DataFrame(rows).sort_values("cv_r2_mean", ascending=False).reset_index(drop=True)
+    return leaderboard, models, failed, strategy
+
 
 # ------------------------------------------------------------------------------------
 # FUNCTION: rank_regression_models_by_cross_validation
@@ -2124,48 +2423,15 @@ def report_failed_models_and_check_any_succeeded(failed: Dict[str, str], n_succe
 # OUTPUT  : Tuple[pd.DataFrame, BaseEstimator, str]
 #           (leaderboard, best unfitted model, best model's name)
 # ------------------------------------------------------------------------------------
+# >>> [rank_regression_models_by_cross_validation] Tournament: score every regression model with cross-validation and pick the best R-squared
 @log_pipeline_step("Tournament: score every regression model with cross-validation and pick the best R-squared")
 def rank_regression_models_by_cross_validation(
         x_train: pd.DataFrame, y_train: pd.Series,
         standard: bool = False, preprocessor: Optional[Pipeline] = None,
         dropped_columns: Optional[List[str]] = None) -> Tuple[pd.DataFrame, BaseEstimator, str]:
-    n_samples = len(x_train)
-    eval_strategy, kf = choose_regression_evaluation_strategy(n_samples, standard)
-
-    models = {name: make_full_model_pipeline(preprocessor, dropped_columns or [], model)
-              for name, model in build_regression_model_registry(n_samples).items()}
-    result = []
-
-    if eval_strategy == "single-split":
-        X_split_train, X_split_val, y_split_train, y_split_val = train_test_split(
-            x_train, y_train, test_size=0.20, random_state=42
-        )
-
-    failed: Dict[str, str] = {}
-    for name, model in models.items():
-        try:
-            if eval_strategy == "single-split":
-                model_clone = clone(model)
-                model_clone.fit(X_split_train, y_split_train)
-                val_predictions = model_clone.predict(X_split_val)
-                mean_r2 = r2_score(y_split_val, val_predictions)
-                std_r2 = 0.0
-            else:
-                cv_scores = cross_val_score(model, x_train, y_train, cv=kf, scoring="r2",
-                                            n_jobs=-1, error_score="raise")
-                mean_r2, std_r2 = cv_scores.mean(), cv_scores.std()
-            if not np.isfinite(mean_r2):
-                raise ValueError(f"the score is {mean_r2}")
-        except Exception as error:
-            failed[name] = f"{type(error).__name__}: {str(error)[:200]}"
-            continue
-        result.append({"model": name, "cv_r2_mean": mean_r2, "cv_r2_std": std_r2})
-
-    report_failed_models_and_check_any_succeeded(failed, len(result))
-
-    # -- Rank the Leaderboard --
-    leaderboard = pd.DataFrame(result)
-    leaderboard = leaderboard.sort_values(by="cv_r2_mean", ascending=False).reset_index(drop=True)
+    leaderboard, models, _failed, _strategy = score_regression_models(
+        x_train, y_train, standard, preprocessor, dropped_columns)
+    leaderboard = leaderboard.drop(columns="seconds")
 
     best_model_name = leaderboard.loc[0, "model"]
     best_model_instance = models[best_model_name]
@@ -2192,6 +2458,7 @@ def rank_regression_models_by_cross_validation(
 #           allow_none (bool)  - True if the word "none" is accepted
 # OUTPUT  : Callable[[str], Optional[int]] - the checker (raises ValueError on bad text)
 # ------------------------------------------------------------------------------------
+# >>> [make_integer_parser] Validates a typed whole number
 def make_integer_parser(minimum: int, allow_none: bool = False) -> Callable[[str], Optional[int]]:
     def parse(s: str) -> Optional[int]:
         if allow_none and s.lower() == "none":
@@ -2213,6 +2480,7 @@ def make_integer_parser(minimum: int, allow_none: bool = False) -> Callable[[str
 #           maximum (float) - the value must be at most this
 # OUTPUT  : Callable[[str], float] - the checker (raises ValueError on bad text)
 # ------------------------------------------------------------------------------------
+# >>> [make_float_parser] Validates a typed decimal
 def make_float_parser(minimum: float, maximum: float) -> Callable[[str], float]:
     def parse(s: str) -> float:
         v = float(s)
@@ -2232,6 +2500,7 @@ def make_float_parser(minimum: float, maximum: float) -> Callable[[str], float]:
 # INPUT   : s (str) - the typed text
 # OUTPUT  : Union[str, float, int, None] - the setting, ready for scikit-learn
 # ------------------------------------------------------------------------------------
+# >>> [parse_max_features_text] Reads max_features
 def parse_max_features_text(s: str) -> Union[str, float, int, None]:
     s = s.lower()
     if s in ("sqrt", "log2"):
@@ -2255,6 +2524,7 @@ def parse_max_features_text(s: str) -> Union[str, float, int, None]:
 # INPUT   : s (str) - the typed text; one number per hidden layer
 # OUTPUT  : tuple   - the layer sizes (raises ValueError on bad text)
 # ------------------------------------------------------------------------------------
+# >>> [parse_hidden_layers_text] Reads neural network layer sizes
 def parse_hidden_layers_text(s: str) -> tuple:
     sizes = tuple(int(p) for p in s.replace(" ", "").split(",") if p)
     if not sizes or any(v < 1 for v in sizes):
@@ -2269,6 +2539,7 @@ def parse_hidden_layers_text(s: str) -> tuple:
 # INPUT   : options (tuple) - the accepted words
 # OUTPUT  : Callable[[str], str] - the checker (raises ValueError on a word not in the set)
 # ------------------------------------------------------------------------------------
+# >>> [make_choice_parser] Validates a typed option
 def make_choice_parser(options: tuple) -> Callable[[str], str]:
     def parse(s: str) -> str:
         s = s.strip().lower()
@@ -2283,8 +2554,8 @@ def make_choice_parser(options: tuple) -> Callable[[str], str]:
 #           text is checked, and a hint shown in the question.
 # MAIN TASKS:
 #   1. Decision Tree: max_depth, min_samples_leaf, min_samples_split.
-#   2. Random Forest / Extra Trees: n_estimators, max_depth, min_samples_leaf, max_features.
-#   3. Gradient Boosting, HistGradientBoosting, XGBoost, LightGBM: their main boosting settings.
+#   2. Random Forest: n_estimators, max_depth, min_samples_leaf, max_features.
+#   3. Gradient Boosting, XGBoost: their main boosting settings.
 #   4. Neural Network (MLP): hidden layers, activation, solver, alpha, learning rate,
 #      batch size, max_iter.
 # INPUT   : (none)
@@ -2292,6 +2563,7 @@ def make_choice_parser(options: tuple) -> Callable[[str], str]:
 #           model name -> list of (setting name, checker, default, hint). The model's
 #           real default is read from the model itself when asking.
 # ------------------------------------------------------------------------------------
+# >>> [build_tunable_hyperparameter_table] Build the table of hyperparameters the user is allowed to tune for each model
 @log_pipeline_step("Build the table of hyperparameters the user is allowed to tune for each model")
 def build_tunable_hyperparameter_table() -> Dict[str, List[Tuple[str, Callable[[str], Any], Any, str]]]:
     return {
@@ -2348,6 +2620,7 @@ def build_tunable_hyperparameter_table() -> Dict[str, List[Tuple[str, Callable[[
 #           default (Any)                 - value used when the user presses Enter
 # OUTPUT  : Any - the chosen value
 # ------------------------------------------------------------------------------------
+# >>> [ask_for_hyperparameter_value] Ask the user for one hyperparameter value (Enter keeps the default)
 @log_pipeline_step("Ask the user for one hyperparameter value (Enter keeps the default)")
 def ask_for_hyperparameter_value(prompt: str, parser: Callable[[str], Any], default: Any) -> Any:
     while True:
@@ -2373,6 +2646,7 @@ def ask_for_hyperparameter_value(prompt: str, parser: Callable[[str], Any], defa
 #           scoring (str)             - "r2" (regression) or "f1_macro" (classification)
 # OUTPUT  : Tuple[float, float] - (mean score, standard deviation of the score)
 # ------------------------------------------------------------------------------------
+# >>> [score_model_with_cross_validation] Score one model with cross-validation on the training data
 @log_pipeline_step("Score one model with cross-validation on the training data")
 def score_model_with_cross_validation(
         model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series,
@@ -2390,6 +2664,7 @@ def score_model_with_cross_validation(
 # INPUT   : (none)
 # OUTPUT  : Dict[str, Dict[str, Any]] - model name -> {setting: list of values or distribution}
 # ------------------------------------------------------------------------------------
+# >>> [build_random_search_spaces] Search spaces for the automatic randomized search
 @log_pipeline_step("Search spaces for the automatic randomized search")
 def build_random_search_spaces() -> Dict[str, Dict[str, Any]]:
     forest = {"n_estimators": randint(100, 500), "max_depth": [None, 5, 10, 20, 30],
@@ -2424,6 +2699,7 @@ def build_random_search_spaces() -> Dict[str, Dict[str, Any]]:
 # OUTPUT  : Tuple[BaseEstimator, Any, float, float]
 #           (best unfitted model, its settings, mean score, std of the score)
 # ------------------------------------------------------------------------------------
+# >>> [search_hyperparameters_automatically] Randomized search over a model's hyperparameters (cross-validated on the training data)
 @log_pipeline_step("Randomized search over a model's hyperparameters (cross-validated on the training data)")
 def search_hyperparameters_automatically(
         model: BaseEstimator, space: Dict[str, Any], x_train: pd.DataFrame, y_train: pd.Series,
@@ -2440,6 +2716,32 @@ def search_hyperparameters_automatically(
     best_params = {k[len(prefix):]: v for k, v in search.best_params_.items()}
     std = float(search.cv_results_["std_test_score"][search.best_index_])
     return clone(model).set_params(**search.best_params_), best_params, float(search.best_score_), std
+
+# >>> [choose_tuning_setup] Metric, folds and parameter prefix used while tuning
+def choose_tuning_setup(task: str, y_train: pd.Series) -> Tuple[Any, str, Any, str]:
+    y = pd.Series(y_train)
+    prefix = "model__regressor__" if task == "regression" else "model__"
+    if task == "regression":
+        scoring, label = "r2", "R2"
+    elif y.nunique() == 2:
+        minority = int(y.value_counts().idxmin())
+        scoring = make_scorer(average_precision_score, response_method="predict_proba", pos_label=minority)
+        label = "PR-AUC"
+    else:
+        scoring, label = "f1_macro", "macro-F1"
+    n = len(y)
+    folds = 5 if n <= 10000 else 3
+    if task == "regression":
+        kf = KFold(n_splits=folds, shuffle=True, random_state=42)
+    else:
+        folds = min(folds, int(y.value_counts().min()))
+        kf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
+    if n < SMALL_DATASET_ROWS:
+        kf = (RepeatedKFold(n_splits=folds, n_repeats=CV_REPEATS_SMALL_DATA, random_state=42)
+              if task == "regression" else
+              RepeatedStratifiedKFold(n_splits=folds, n_repeats=CV_REPEATS_SMALL_DATA, random_state=42))
+    return scoring, label, kf, prefix
+
 
 # ------------------------------------------------------------------------------------
 # FUNCTION: tune_model_hyperparameters_interactively
@@ -2462,6 +2764,7 @@ def search_hyperparameters_automatically(
 # OUTPUT  : BaseEstimator - the model with the best settings found (the original model
 #           if the user did not tune)
 # ------------------------------------------------------------------------------------
+# >>> [tune_model_hyperparameters_interactively] Optionally tune the chosen model: automatic randomized search and/or the user's own values
 @log_pipeline_step("Optionally tune the chosen model: automatic randomized search and/or the user's own values")
 def tune_model_hyperparameters_interactively(
         model_name: str, model: BaseEstimator,
@@ -2475,27 +2778,7 @@ def tune_model_hyperparameters_interactively(
     if input(f"\nDo you want to tune {model_name}? (y/N): ").strip().lower() != "y":
         return model
 
-    prefix = "model__regressor__" if task == "regression" else "model__"
-    if task == "regression":
-        scoring, label = "r2", "R2"
-    elif pd.Series(y_train).nunique() == 2:
-        minority = int(pd.Series(y_train).value_counts().idxmin())
-        scoring = make_scorer(average_precision_score, response_method="predict_proba", pos_label=minority)
-        label = "PR-AUC"
-    else:
-        scoring, label = "f1_macro", "macro-F1"
-
-    n = len(x_train)
-    folds = 5 if n <= 10000 else 3
-    if task == "regression":
-        kf = KFold(n_splits=folds, shuffle=True, random_state=42)
-    else:
-        folds = min(folds, int(pd.Series(y_train).value_counts().min()))
-        kf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
-    if n < SMALL_DATASET_ROWS:
-        kf = (RepeatedKFold(n_splits=folds, n_repeats=CV_REPEATS_SMALL_DATA, random_state=42)
-              if task == "regression" else
-              RepeatedStratifiedKFold(n_splits=folds, n_repeats=CV_REPEATS_SMALL_DATA, random_state=42))
+    scoring, label, kf, prefix = choose_tuning_setup(task, y_train)
 
     current = model.get_params()
     best_model, best_params = clone(model), "defaults"
@@ -2557,8 +2840,8 @@ def tune_model_hyperparameters_interactively(
 # MAIN TASKS:
 #   1. Logistic Regression: its regularisation strength C is tuned by cross-validation
 #      inside each fold (like alpha for Ridge/Lasso).
-#   2. Add Gaussian Naive Bayes, Decision Tree, Random Forest, Extra Trees, Gradient
-#      Boosting, HistGradientBoosting, XGBoost, LightGBM and the Neural Network (MLP).
+#   2. Add Gaussian Naive Bayes, Decision Tree, Random Forest, Gradient
+#      Boosting, XGBoost and the Neural Network (MLP).
 #   3. Technique "cost" (cost-sensitive learning): class weights are applied, and the
 #      models that cannot take class weights are left out of the tournament.
 #   4. Technique "ensemble": Balanced Random Forest and Easy Ensemble are added.
@@ -2568,6 +2851,7 @@ def tune_model_hyperparameters_interactively(
 #           counts (Optional[pd.Series]) - number of training rows of each class
 # OUTPUT  : Dict[str, BaseEstimator] - model name -> unfitted model
 # ------------------------------------------------------------------------------------
+# >>> [build_classification_model_registry] Create the list of candidate classification models
 @log_pipeline_step("Create the list of candidate classification models")
 def build_classification_model_registry(n_samples: int, technique: str = "none",
                                         counts: Optional[pd.Series] = None) -> Dict[str, BaseEstimator]:
@@ -2581,7 +2865,7 @@ def build_classification_model_registry(n_samples: int, technique: str = "none",
 
     models: Dict[str, BaseEstimator] = {
         "Logistic Regression": LogisticRegressionCV(
-            Cs=np.logspace(-4, 4, 20), cv=inner_cv, scoring="f1_macro",
+            Cs=np.logspace(-4, 4, 20), cv=inner_cv, scoring=make_scorer(f1_score, average="macro"),
             max_iter=5000, class_weight=cw, n_jobs=1),
         "Gaussian Naive Bayes": GaussianNB(),
         "Decision Tree": DecisionTreeClassifier(random_state=42, class_weight=cw),
@@ -2620,6 +2904,7 @@ def build_classification_model_registry(n_samples: int, technique: str = "none",
 # OUTPUT  : Tuple[str, Optional[StratifiedKFold]] - (strategy name, the stratified fold
 #           splitter, or None for the single split)
 # ------------------------------------------------------------------------------------
+# >>> [choose_classification_evaluation_strategy] Choose 5-fold, 3-fold or a single split for scoring the classifiers
 @log_pipeline_step("Choose 5-fold, 3-fold or a single split for scoring the classifiers")
 def choose_classification_evaluation_strategy(
         n_samples: int, standard: bool,
@@ -2656,6 +2941,7 @@ def choose_classification_evaluation_strategy(
 #           imbalanced (bool)   - True when the biggest class is at least 3x the smallest
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_class_balance] Print the share of each class and warn when the classes are imbalanced
 @log_pipeline_step("Print the share of each class and warn when the classes are imbalanced")
 def print_class_balance(counts: pd.Series, imbalanced: bool) -> None:
     print("\nClass balance (share of training rows per class):")
@@ -2665,6 +2951,7 @@ def print_class_balance(counts: pd.Series, imbalanced: bool) -> None:
               "Two-class problems are ranked by PR-AUC, others by macro-F1.")
 
 
+# >>> [collect_validation_scores_from_fold_models] Validation scores for the PR curves
 def collect_validation_scores_from_fold_models(
         estimators: List[BaseEstimator], splitter: Any, x_train: pd.DataFrame,
         y_train: pd.Series, minority: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -2681,6 +2968,7 @@ def collect_validation_scores_from_fold_models(
     return np.concatenate(y_parts), np.concatenate(score_parts)
 
 
+# >>> [plot_model_precision_recall_curves_with_roc_auc] Draw the precision-recall curves of all models, with each model's ROC-AUC in the corner
 @log_pipeline_step("Draw the precision-recall curves of all models, with each model's ROC-AUC in the corner")
 def plot_model_precision_recall_curves_with_roc_auc(
         curve_data: Dict[str, Tuple[np.ndarray, np.ndarray]], order: List[str], pos_name: str) -> None:
@@ -2712,48 +3000,20 @@ def plot_model_precision_recall_curves_with_roc_auc(
     plt.tight_layout()
     plt.show()
 
-# ------------------------------------------------------------------------------------
-# FUNCTION: rank_classification_models_by_cross_validation
-# PURPOSE : The classification "tournament": scores every candidate on the training data
-#           only. Two-class problems are ranked by PR-AUC of the minority class (it does
-#           not depend on the threshold); other problems by macro-F1.
-# MAIN TASKS:
-#   1. Count the classes and detect imbalance.
-#   2. Choose the scoring strategy (stratified k-fold or one stratified split).
-#   3. Create the candidate models, each inside the full pipeline (preprocessing and the
-#      optional sampler are re-fitted in every fold, so there is no leakage).
-#   4. Score every model: macro-F1 (mean and spread), accuracy and (two classes) PR-AUC;
-#      failed models are reported, not hidden.
-#   5. Sort into a leaderboard, print it, let the user keep the top model or pick another,
-#      and return it with the (unfitted) chosen model.
-# INPUT   : x_train (pd.DataFrame) - RAW training features
-#           y_train (pd.Series)    - training classes as numbers 0..k-1
-#           standard (bool)        - True for Standard mode, False for Exhaustive mode
-#           preprocessor (Pipeline), dropped_columns (List[str])
-#           technique (str)        - the chosen imbalance technique
-#           sampler (Any)          - the under/over/SMOTE sampler, or None
-# OUTPUT  : Tuple[pd.DataFrame, BaseEstimator, str]
-#           (leaderboard, chosen unfitted model, chosen model's name)
-# ------------------------------------------------------------------------------------
-@log_pipeline_step("Tournament: score every classifier with cross-validation and pick the best macro-F1")
-def rank_classification_models_by_cross_validation(
-        x_train: pd.DataFrame, y_train: pd.Series,
-        standard: bool = False, preprocessor: Optional[Pipeline] = None,
-        dropped_columns: Optional[List[str]] = None, technique: str = "none",
-        sampler: Any = None) -> Tuple[pd.DataFrame, BaseEstimator, str]:
+# >>> [score_classification_models] Score every classifier (PR-AUC for 2 classes, macro-F1 otherwise)
+@log_pipeline_step("Score every classifier and rank them")
+def score_classification_models(
+        x_train: pd.DataFrame, y_train: pd.Series, standard: bool, preprocessor: Pipeline,
+        dropped_columns: Optional[List[str]] = None, technique: str = "none", sampler: Any = None,
+        on_progress: Optional[Callable[..., None]] = None) -> Tuple[Any, ...]:
     n_samples = len(x_train)
     counts = pd.Series(y_train).value_counts()
-    imbalanced = counts.max() / counts.min() >= 3
-
     strategy, kf = choose_classification_evaluation_strategy(n_samples, standard, counts)
-
-    print_class_balance(counts, imbalanced)
-
     models = {name: make_full_model_pipeline(preprocessor, dropped_columns or [], model, sampler)
               for name, model in build_classification_model_registry(n_samples, technique, counts).items()}
     is_binary = len(counts) == 2
     minority = int(counts.idxmin())
-    scoring = {"f1_macro": "f1_macro", "accuracy": "accuracy"}
+    scoring: Dict[str, Any] = {"f1_macro": "f1_macro", "accuracy": "accuracy"}
     if is_binary:       # threshold-independent score of the minority class
         scoring["pr_auc"] = make_scorer(average_precision_score, response_method="predict_proba",
                                         pos_label=minority)
@@ -2761,10 +3021,13 @@ def rank_classification_models_by_cross_validation(
         X_tr, X_val, y_tr, y_val = train_test_split(
             x_train, y_train, test_size=0.20, stratify=y_train, random_state=42)
 
-    results = []
+    rows: List[Dict[str, Any]] = []
     failed: Dict[str, str] = {}
     curve_data: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}    # model name -> (minority flags, minority scores)
-    for name, model in models.items():
+    for i, (name, model) in enumerate(models.items()):
+        if on_progress:
+            on_progress(i, len(models), name)
+        started = time.time()
         try:
             if strategy == "single-split":
                 m = clone(model).fit(X_tr, y_tr)
@@ -2794,15 +3057,54 @@ def rank_classification_models_by_cross_validation(
         row = {"model": name, "cv_f1_macro_mean": f1, "cv_f1_macro_std": std, "cv_accuracy_mean": acc}
         if is_binary:
             row["cv_pr_auc_mean"] = pr
-        results.append(row)
+        row["seconds"] = round(time.time() - started, 1)
+        rows.append(row)
 
-    report_failed_models_and_check_any_succeeded(failed, len(results))
-
+    report_failed_models_and_check_any_succeeded(failed, len(rows))
     rank_column = "cv_pr_auc_mean" if is_binary else "cv_f1_macro_mean"
+    leaderboard = pd.DataFrame(rows).sort_values(by=rank_column, ascending=False).reset_index(drop=True)
+    return leaderboard, models, curve_data, failed, strategy, rank_column
+
+
+# ------------------------------------------------------------------------------------
+# FUNCTION: rank_classification_models_by_cross_validation
+# PURPOSE : The classification "tournament": scores every candidate on the training data
+#           only. Two-class problems are ranked by PR-AUC of the minority class (it does
+#           not depend on the threshold); other problems by macro-F1.
+# MAIN TASKS:
+#   1. Count the classes and detect imbalance.
+#   2. Choose the scoring strategy (stratified k-fold or one stratified split).
+#   3. Create the candidate models, each inside the full pipeline (preprocessing and the
+#      optional sampler are re-fitted in every fold, so there is no leakage).
+#   4. Score every model: macro-F1 (mean and spread), accuracy and (two classes) PR-AUC;
+#      failed models are reported, not hidden.
+#   5. Sort into a leaderboard, print it, let the user keep the top model or pick another,
+#      and return it with the (unfitted) chosen model.
+# INPUT   : x_train (pd.DataFrame) - RAW training features
+#           y_train (pd.Series)    - training classes as numbers 0..k-1
+#           standard (bool)        - True for Standard mode, False for Exhaustive mode
+#           preprocessor (Pipeline), dropped_columns (List[str])
+#           technique (str)        - the chosen imbalance technique
+#           sampler (Any)          - the under/over/SMOTE sampler, or None
+# OUTPUT  : Tuple[pd.DataFrame, BaseEstimator, str]
+#           (leaderboard, chosen unfitted model, chosen model's name)
+# ------------------------------------------------------------------------------------
+# >>> [rank_classification_models_by_cross_validation] Tournament: score every classifier with cross-validation and pick the best macro-F1
+@log_pipeline_step("Tournament: score every classifier with cross-validation and pick the best macro-F1")
+def rank_classification_models_by_cross_validation(
+        x_train: pd.DataFrame, y_train: pd.Series,
+        standard: bool = False, preprocessor: Optional[Pipeline] = None,
+        dropped_columns: Optional[List[str]] = None, technique: str = "none",
+        sampler: Any = None) -> Tuple[pd.DataFrame, BaseEstimator, str]:
+    counts = pd.Series(y_train).value_counts()
+    print_class_balance(counts, counts.max() / counts.min() >= 3)
+
+    leaderboard, models, curve_data, _failed, _strategy, _rank = score_classification_models(
+        x_train, y_train, standard, preprocessor, dropped_columns, technique, sampler)
+    leaderboard = leaderboard.drop(columns="seconds")
+    is_binary = len(counts) == 2
+    minority = int(counts.idxmin())
     print(f"\nModels are ranked by {'PR-AUC of the minority class (independent of the threshold)' if is_binary else 'macro-F1'}.")
-    leaderboard = (pd.DataFrame(results)
-                   .sort_values(by=rank_column, ascending=False)
-                   .reset_index(drop=True))
     best_model_name = leaderboard.loc[0, "model"]
 
     print("\n" + "=" * 60)
@@ -2813,7 +3115,7 @@ def rank_classification_models_by_cross_validation(
         print("\nShowing the precision-recall curves of all models (close the window to continue)...")
         plot_model_precision_recall_curves_with_roc_auc(
             curve_data, list(leaderboard["model"]), str(minority))
-    choice = input("Want use the top 1 model in the leader board?(y/N):").strip().lower()
+    choice = input("Use the top model in the leaderboard? (Y/n): ").strip().lower()
     if choice != "n":
         return leaderboard, models[best_model_name], best_model_name
 
@@ -2838,6 +3140,7 @@ def rank_classification_models_by_cross_validation(
 # INPUT   : prompt (str) - the question text
 # OUTPUT  : float        - the valid number
 # ------------------------------------------------------------------------------------
+# >>> [ask_for_fraction_between_0_and_1] Ask the user for a number between 0 and 1
 @log_pipeline_step("Ask the user for a number between 0 and 1")
 def ask_for_fraction_between_0_and_1(prompt: str) -> float:
     while True:
@@ -2868,6 +3171,7 @@ def ask_for_fraction_between_0_and_1(prompt: str) -> float:
 #           title (str)         - text used in headings, e.g. "test set"
 # OUTPUT  : None (prints and shows a plot)
 # ------------------------------------------------------------------------------------
+# >>> [print_confusion_matrix_and_precision_recall_report] Print the confusion matrix with precision and recall and draw the matrix plots
 @log_pipeline_step("Print the confusion matrix with precision and recall and draw the matrix plots")
 def print_confusion_matrix_and_precision_recall_report(
         y_true: np.ndarray, pred: np.ndarray, labels: np.ndarray, names: List[str],
@@ -2921,6 +3225,7 @@ def print_confusion_matrix_and_precision_recall_report(
 #           thr (Optional[float]) - threshold to mark in red
 # OUTPUT  : None (shows a plot)
 # ------------------------------------------------------------------------------------
+# >>> [plot_roc_precision_recall_and_threshold_curves] Draw the ROC curve, the precision-recall curve and precision/recall/F1 versus threshold
 @log_pipeline_step("Draw the ROC curve, the precision-recall curve and precision/recall/F1 versus threshold")
 def plot_roc_precision_recall_and_threshold_curves(
         y_bin: np.ndarray, score: np.ndarray, pos_name: str, title: str,
@@ -2983,6 +3288,7 @@ def plot_roc_precision_recall_and_threshold_curves(
 #           thr (Optional[float]) - threshold to mark in red
 # OUTPUT  : None (shows an interactive plot)
 # ------------------------------------------------------------------------------------
+# >>> [plot_interactive_precision_recall_curve_with_hover] Draw the precision-recall curve with ROC-AUC; hovering shows the threshold of each point
 @log_pipeline_step("Draw the precision-recall curve with ROC-AUC; hovering shows the threshold of each point")
 def plot_interactive_precision_recall_curve_with_hover(
         y_bin: np.ndarray, score: np.ndarray, pos_name: str, title: str,
@@ -3068,6 +3374,7 @@ def plot_interactive_precision_recall_curve_with_hover(
 #           names (List[str])   - class names in column order
 # OUTPUT  : None (shows a plot)
 # ------------------------------------------------------------------------------------
+# >>> [plot_one_vs_rest_curves_for_multiclass] Draw one-vs-rest ROC and precision-recall curves for each class (multiclass)
 @log_pipeline_step("Draw one-vs-rest ROC and precision-recall curves for each class (multiclass)")
 def plot_one_vs_rest_curves_for_multiclass(y_true: np.ndarray, proba: np.ndarray, names: List[str]) -> None:
     if len(names) > 8:
@@ -3092,6 +3399,36 @@ def plot_one_vs_rest_curves_for_multiclass(y_true: np.ndarray, proba: np.ndarray
     plt.show()
 
 
+# >>> [threshold_for_rule] The maths behind each threshold choice. Returns (threshold, message_if_not_reachable)
+# rule: "default" (0.5), "f1", "precision", "recall" (value = the minimum wanted) or "typed" (value = threshold)
+def threshold_for_rule(rule: str, y_bin: np.ndarray, score: np.ndarray,
+                       value: float = 0.0) -> Tuple[Optional[float], str]:
+    prec, rec, thr = precision_recall_curve(y_bin, score)
+    prec, rec = prec[:-1], rec[:-1]
+    f1 = 2 * prec * rec / np.maximum(prec + rec, 1e-12)
+    n_pos = int((y_bin == 1).sum())
+    # ignore thresholds that flag only a handful of cases: their precision is unreliable
+    n_flagged = len(score) - np.searchsorted(np.sort(score), thr, side="left")
+    stable = n_flagged >= max(5, int(0.01 * n_pos))
+    if not stable.any():
+        stable = np.ones_like(stable)
+    if rule == "default":
+        return 0.5, ""
+    if rule == "f1":
+        return float(thr[np.argmax(f1)]), ""
+    if rule == "precision":
+        ok = (prec >= value) & stable
+        if not ok.any():
+            return None, f"Not reachable. The best precision with a reliable number of flagged cases is {prec[stable].max():.3f}."
+        return float(thr[np.argmax(np.where(ok, rec, -1))]), ""      # highest recall that still meets it
+    if rule == "recall":
+        ok = rec >= value
+        if not ok.any():
+            return None, f"Not reachable. The best recall is {rec.max():.3f}."
+        return float(thr[np.argmax(np.where(ok, prec, -1))]), ""     # highest precision that still meets it
+    return float(value), ""
+
+
 # ------------------------------------------------------------------------------------
 # FUNCTION: choose_decision_threshold_from_menu
 # PURPOSE : Lets the user pick the probability threshold above which a case is flagged
@@ -3111,19 +3448,10 @@ def plot_one_vs_rest_curves_for_multiclass(y_true: np.ndarray, proba: np.ndarray
 #           pos_name (str)      - name of the positive class
 # OUTPUT  : float - the confirmed threshold
 # ------------------------------------------------------------------------------------
+# >>> [choose_decision_threshold_from_menu] Let the user choose the decision threshold: best F1, minimum precision, minimum recall or typed value
 @log_pipeline_step("Let the user choose the decision threshold: best F1, minimum precision, minimum recall or typed value")
 def choose_decision_threshold_from_menu(y_bin: np.ndarray, score: np.ndarray, pos_name: str) -> float:
-    prec, rec, thr = precision_recall_curve(y_bin, score)
-    prec, rec = prec[:-1], rec[:-1]
-    f1 = 2 * prec * rec / np.maximum(prec + rec, 1e-12)
     n_pos = int((y_bin == 1).sum())
-
-    # how many cases each threshold would flag; ignore thresholds that flag only a handful,
-    # because their precision is based on a few cases and is unreliable
-    n_flagged = len(score) - np.searchsorted(np.sort(score), thr, side="left")
-    stable = n_flagged >= max(5, int(0.01 * n_pos))
-    if not stable.any():
-        stable = np.ones_like(stable)
 
     print("\nHow to choose the threshold:")
     print(" - A missed real positive is costly (disease screening, fraud you can review later)")
@@ -3137,28 +3465,26 @@ def choose_decision_threshold_from_menu(y_bin: np.ndarray, score: np.ndarray, po
         print("\n[1] default 0.5   [2] maximise F1   [3] guarantee a minimum PRECISION   "
               "[4] guarantee a minimum RECALL   [5] type a threshold")
         choice = input("Select one: ").strip()
+        value = 0.0
         if choice == "1":
-            t = 0.5
+            rule = "default"
         elif choice == "2":
-            t = float(thr[np.argmax(f1)])
+            rule = "f1"
         elif choice == "3":
-            target = ask_for_fraction_between_0_and_1("  Minimum precision you need (e.g. 0.90): ")
-            ok = (prec >= target) & stable
-            if not ok.any():
-                print(f"  Not reachable. The best precision with a reliable number of flagged cases is {prec[stable].max():.3f}.")
-                continue
-            t = float(thr[np.argmax(np.where(ok, rec, -1))])      # highest recall that still meets the target
+            rule = "precision"
+            value = ask_for_fraction_between_0_and_1("  Minimum precision you need (e.g. 0.90): ")
         elif choice == "4":
-            target = ask_for_fraction_between_0_and_1("  Minimum recall you need (e.g. 0.90): ")
-            ok = rec >= target
-            if not ok.any():
-                print(f"  Not reachable. The best recall is {rec.max():.3f}.")
-                continue
-            t = float(thr[np.argmax(np.where(ok, prec, -1))])     # highest precision that still meets the target
+            rule = "recall"
+            value = ask_for_fraction_between_0_and_1("  Minimum recall you need (e.g. 0.90): ")
         elif choice == "5":
-            t = ask_for_fraction_between_0_and_1("  Threshold between 0 and 1 (cases with P(positive) >= it are flagged): ")
+            rule = "typed"
+            value = ask_for_fraction_between_0_and_1("  Threshold between 0 and 1 (cases with P(positive) >= it are flagged): ")
         else:
             print("  Please enter 1, 2, 3, 4 or 5.")
+            continue
+        t, message = threshold_for_rule(rule, y_bin, score, value)
+        if t is None:
+            print(f"  {message}")
             continue
 
         flagged = score >= t
@@ -3193,6 +3519,7 @@ def choose_decision_threshold_from_menu(y_bin: np.ndarray, score: np.ndarray, po
 # OUTPUT  : Tuple[Optional[float], Optional[int]] - (chosen threshold or None for the
 #           default, number of the positive class)
 # ------------------------------------------------------------------------------------
+# >>> [select_positive_class_and_decision_threshold] Pick the positive class, show training ROC-AUC / PR curve, optionally choose the threshold
 @log_pipeline_step("Pick the positive class, show training ROC-AUC / PR curve, optionally choose the threshold")
 def select_positive_class_and_decision_threshold(
         model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series,
@@ -3258,6 +3585,7 @@ def select_positive_class_and_decision_threshold(
 #           names (List[str])            - class names
 # OUTPUT  : np.ndarray - predicted class numbers
 # ------------------------------------------------------------------------------------
+# >>> [predict_classes_with_optional_threshold] Predict the test classes, applying the chosen threshold for two-class problems
 @log_pipeline_step("Predict the test classes, applying the chosen threshold for two-class problems")
 def predict_classes_with_optional_threshold(
         model: BaseEstimator, x_test: pd.DataFrame, proba: Optional[np.ndarray], binary: bool,
@@ -3282,6 +3610,7 @@ def predict_classes_with_optional_threshold(
 #           pred (np.ndarray)   - predicted classes as numbers
 # OUTPUT  : float - the macro-F1 (used later for the verdict)
 # ------------------------------------------------------------------------------------
+# >>> [print_overall_classification_scores] Print accuracy, balanced accuracy and macro-F1 on the test set
 @log_pipeline_step("Print accuracy, balanced accuracy and macro-F1 on the test set")
 def print_overall_classification_scores(y_true: np.ndarray, pred: np.ndarray) -> float:
     acc = accuracy_score(y_true, pred)
@@ -3307,6 +3636,7 @@ def print_overall_classification_scores(y_true: np.ndarray, pred: np.ndarray) ->
 #           binary (bool)                - True when there are exactly 2 classes
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_roc_auc_for_classifier] Print the ROC-AUC of the final model on the test set
 @log_pipeline_step("Print the ROC-AUC of the final model on the test set")
 def print_roc_auc_for_classifier(
         model: BaseEstimator, proba: Optional[np.ndarray], y_true: np.ndarray, binary: bool) -> None:
@@ -3339,6 +3669,7 @@ def print_roc_auc_for_classifier(
 #           threshold (Optional[float])  - the chosen threshold, or None
 # OUTPUT  : None (shows plots)
 # ------------------------------------------------------------------------------------
+# >>> [draw_test_set_curves] Draw the test-set ROC and precision-recall curves
 @log_pipeline_step("Draw the test-set ROC and precision-recall curves")
 def draw_test_set_curves(
         y_true: np.ndarray, proba: Optional[np.ndarray], names: List[str], binary: bool,
@@ -3375,6 +3706,7 @@ def draw_test_set_curves(
 #           leader_board (pd.DataFrame) - the tournament leaderboard
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [compare_with_majority_baseline_and_print_verdict] Compare with an always-predict-the-biggest-class baseline and print the verdict
 @log_pipeline_step("Compare with an always-predict-the-biggest-class baseline and print the verdict")
 def compare_with_majority_baseline_and_print_verdict(
         x_train: pd.DataFrame, y_train: pd.Series, x_test: pd.DataFrame, y_true: np.ndarray,
@@ -3387,14 +3719,74 @@ def compare_with_majority_baseline_and_print_verdict(
     print(f"Baseline Macro-F1:                                   {base_f1:.4f}")
     print(f"Tournament CV Macro-F1 (default settings): {leader_board.loc[0, 'cv_f1_macro_mean']:.4f}")
 
-    gain = f1 - base_f1
-    if gain >= 0.20:
-        verdict = "SUCCESS. The model is clearly better than the baseline on unseen data."
-    elif gain >= 0.05:
-        verdict = "MODEST. The model beats the baseline, but not by a lot. Check the per-class report."
-    else:
-        verdict = "WARNING. The model is barely better than the baseline. The data may lack signal."
+    verdict = classification_verdict(f1 - base_f1)[1]
     print(f"\nVerdict: {verdict}")
+
+
+# >>> [regression_verdict_level] / [classification_verdict] The pass marks of the final exam
+def regression_verdict_level(r2: float) -> str:
+    return "success" if r2 > 0.70 else "warning"
+
+
+def classification_verdict(gain: float) -> Tuple[str, str]:
+    if gain >= 0.20:
+        return "success", "SUCCESS. The model is clearly better than the baseline on unseen data."
+    if gain >= 0.05:
+        return "info", "MODEST. The model beats the baseline, but not by a lot. Check the per-class report."
+    return "warning", "WARNING. The model is barely better than the baseline. The data may lack signal."
+
+
+# >>> [compute_test_results] Train on all training rows, predict the test rows once, return every number
+# The model passed in is fitted in place.
+@log_pipeline_step("Train the final model and compute all test-set results")
+def compute_test_results(
+        model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series, x_test: pd.DataFrame, y_test: pd.Series,
+        task: str, leader_board: pd.DataFrame, label_encoder: Optional[LabelEncoder] = None,
+        threshold: Optional[float] = None, pos: Optional[int] = None) -> Dict[str, Any]:
+    model.fit(x_train, y_train)
+    y = np.asarray(y_test)
+    res: Dict[str, Any] = {"task": task, "y": y}
+    if task == "regression":
+        pred = model.predict(x_test)                       # already on the original scale
+        res.update(pred=pred, r2=r2_score(y, pred), rmse=float(np.sqrt(mean_squared_error(y, pred))),
+                   mae=mean_absolute_error(y, pred),
+                   mape=100 * mean_absolute_percentage_error(y, pred) if np.min(np.abs(y)) > 1e-8 else None)
+        base = DummyRegressor(strategy="mean").fit(np.zeros((len(y_train), 1)), y_train)
+        res["base_r2"] = r2_score(y, base.predict(np.zeros((len(x_test), 1))))
+        res["cv"] = leader_board.loc[0, "cv_r2_mean"]
+        res["verdict_level"] = regression_verdict_level(res["r2"])
+        return res
+
+    names = [str(c) for c in label_encoder.classes_]
+    binary = len(names) == 2
+    labels = np.arange(len(names))
+    proba = model.predict_proba(x_test) if hasattr(model, "predict_proba") else None
+    if binary and pos is None:
+        pos = int(pd.Series(y_train).value_counts().idxmin())      # default positive = smaller class
+    pred = predict_classes_with_optional_threshold(model, x_test, proba, binary, threshold, pos, names)
+    res.update(names=names, binary=binary, pos=pos, pred=pred, proba=proba, threshold=threshold,
+               acc=accuracy_score(y, pred), bal=balanced_accuracy_score(y, pred),
+               f1=f1_score(y, pred, average="macro"),
+               mcc=matthews_corrcoef(y, pred), kappa=cohen_kappa_score(y, pred))
+    if proba is not None:
+        try:
+            res["auc"] = (roc_auc_score(y, proba[:, 1]) if binary else
+                          roc_auc_score(y, proba, multi_class="ovr", average="macro", labels=model.classes_))
+            res["logloss"] = log_loss(y, proba, labels=labels)
+            if binary:
+                res["prauc"] = average_precision_score((y == pos).astype(int), proba[:, pos])
+        except ValueError:
+            pass
+    res["report"] = pd.DataFrame(classification_report(y, pred, labels=labels, target_names=names, digits=4,
+                                                       zero_division=0, output_dict=True)).T
+    res["cm"] = confusion_matrix(y, pred, labels=labels)
+    base = DummyClassifier(strategy="most_frequent").fit(np.zeros((len(y_train), 1)), y_train)
+    base_pred = base.predict(np.zeros((len(x_test), 1)))
+    res["base_acc"] = accuracy_score(y, base_pred)
+    res["base_f1"] = f1_score(y, base_pred, average="macro", zero_division=0)
+    res["cv"] = leader_board.loc[0, "cv_f1_macro_mean"]
+    res["verdict"] = classification_verdict(res["f1"] - res["base_f1"])
+    return res
 
 
 # ------------------------------------------------------------------------------------
@@ -3418,23 +3810,18 @@ def compare_with_majority_baseline_and_print_verdict(
 #           pos (Optional[int])          - number of the positive class (two classes)
 # OUTPUT  : None (prints and shows plots)
 # ------------------------------------------------------------------------------------
+# >>> [evaluate_classifier_on_test_set] Final exam (classification): train on all training rows, judge once on the test rows
 @log_pipeline_step("Final exam (classification): train on all training rows, judge once on the test rows")
 def evaluate_classifier_on_test_set(
         model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series,
         x_test: pd.DataFrame, y_test: pd.Series, label_encoder: LabelEncoder,
         leader_board: pd.DataFrame, threshold: Optional[float] = None,
         pos: Optional[int] = None) -> None:
-    model.fit(x_train, y_train)
-    y_true = np.asarray(y_test)
-    names = [str(c) for c in label_encoder.classes_]
+    res = compute_test_results(model, x_train, y_train, x_test, y_test, "classification", leader_board,
+                               label_encoder, threshold, pos)
+    y_true, pred, proba = res["y"], res["pred"], res["proba"]
+    names, binary, pos = res["names"], res["binary"], res["pos"]
     labels = np.arange(len(names))
-    binary = len(names) == 2
-    proba = model.predict_proba(x_test) if hasattr(model, "predict_proba") else None
-
-    if binary and pos is None:
-        pos = int(pd.Series(y_train).value_counts().idxmin())      # default positive = smaller class
-
-    pred = predict_classes_with_optional_threshold(model, x_test, proba, binary, threshold, pos, names)
 
     f1 = print_overall_classification_scores(y_true, pred)
     print_roc_auc_for_classifier(model, proba, y_true, binary)
@@ -3459,6 +3846,7 @@ def evaluate_classifier_on_test_set(
 # INPUT   : model_name (str) - name of the model being tested
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [print_final_exam_header] Print the banner of the final exam
 @log_pipeline_step("Print the banner of the final exam")
 def print_final_exam_header(model_name: str) -> None:
     print(f"{'='*60}")
@@ -3483,27 +3871,20 @@ def print_final_exam_header(model_name: str) -> None:
 #           leader_board (pd.DataFrame)  - the tournament leaderboard
 # OUTPUT  : None (prints to the screen)
 # ------------------------------------------------------------------------------------
+# >>> [evaluate_regressor_on_test_set] Final exam (regression): train on all training rows, judge once on the test rows
 @log_pipeline_step("Final exam (regression): train on all training rows, judge once on the test rows")
 def evaluate_regressor_on_test_set(
         model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series,
         x_test: pd.DataFrame, y_test: pd.Series, leader_board: pd.DataFrame) -> None:
-    model.fit(x_train, y_train)
-    final_predictions = model.predict(x_test)   # already on the original scale
-    y_test_real = np.asarray(y_test)
-
-    final_r2 = r2_score(y_test_real, final_predictions)
-    final_rmse = np.sqrt(mean_squared_error(y_test_real, final_predictions))
-
+    res = compute_test_results(model, x_train, y_train, x_test, y_test, "regression", leader_board)
+    final_r2 = res["r2"]
     print(f"Final Real-World R-Squared: {final_r2:.4f}")
-    print(f"Final Real-World RMSE:      {final_rmse:.4f}")
-    print_extra_regression_metrics_and_plots(y_test_real, final_predictions)
+    print(f"Final Real-World RMSE:      {res['rmse']:.4f}")
+    print_extra_regression_metrics_and_plots(res["y"], res["pred"])
+    print(f"Baseline R2 (always predict mean): {res['base_r2']:.4f}")
+    print(f"Tournament CV R2 (default settings, original scale): {res['cv']:.4f}")
 
-    baseline = DummyRegressor(strategy="mean").fit(np.zeros((len(y_train), 1)), y_train)
-    base_pred = baseline.predict(np.zeros((len(x_test), 1)))
-    print(f"Baseline R2 (always predict mean): {r2_score(y_test_real, base_pred):.4f}")
-    print(f"Tournament CV R2 (default settings, original scale): {leader_board.loc[0, 'cv_r2_mean']:.4f}")
-
-    if final_r2 > 0.70:
+    if regression_verdict_level(final_r2) == "success":
         verdict = "SUCCESS. The model generalizes beautifully to unseen data. It is ready for deployment!"
     else:
         verdict = "WARNING. The model struggled on unseen data. It may be overfitting or the data lacks strong signals."
@@ -3523,6 +3904,7 @@ def evaluate_regressor_on_test_set(
 # INPUT   : model, x_train, y_train, x_test, raw_test_rows (original test file), task,
 #           label_encoder, threshold, pos, output_path ("predictions.csv" by default)
 # OUTPUT  : pd.DataFrame - the original test rows plus the predictions
+# >>> [predict_target_for_unlabeled_test_table] Predict the target for a test table that has no answers and save the predictions to a CSV file
 @log_pipeline_step("Predict the target for a test table that has no answers and save the predictions to a CSV file")
 def predict_target_for_unlabeled_test_table(
         model: BaseEstimator, x_train: pd.DataFrame, y_train: pd.Series, x_test: pd.DataFrame,
@@ -3564,6 +3946,7 @@ def predict_target_for_unlabeled_test_table(
 # INPUT   : task (str), y_train (pd.Series), technique (str)
 # OUTPUT  : Dict[str, BaseEstimator] - model name -> unfitted model
 # ------------------------------------------------------------------------------------
+# >>> [build_model_registry_for_task] Picks the regression or classification model list
 def build_model_registry_for_task(task: str, y_train: pd.Series, technique: str = "none") -> Dict[str, BaseEstimator]:
     if task == "regression":
         return build_regression_model_registry(len(y_train))
@@ -3581,6 +3964,7 @@ def build_model_registry_for_task(task: str, y_train: pd.Series, technique: str 
 #           dropped_columns, task, technique, sampler
 # OUTPUT  : Tuple[str, BaseEstimator] - (name, unfitted model) to continue with
 # ------------------------------------------------------------------------------------
+# >>> [ask_whether_to_tune_a_different_model] Offer to tune a different tunable model than the tournament winner
 @log_pipeline_step("Offer to tune a different tunable model than the tournament winner")
 def ask_whether_to_tune_a_different_model(
         best_model_name: str, best_model: BaseEstimator, leaderboard: pd.DataFrame,
@@ -3619,6 +4003,7 @@ def ask_whether_to_tune_a_different_model(
 #           test_df, test_has_target, raw_test_rows, edit_recipe - see main()
 # OUTPUT  : None (prints and shows plots)
 # ------------------------------------------------------------------------------------
+# >>> [run_regression_workflow] Run the whole regression pipeline from prepared data to the final exam
 @log_pipeline_step("Run the whole regression pipeline from prepared data to the final exam")
 def run_regression_workflow(df: pd.DataFrame, is_standard: bool, test_df: Optional[pd.DataFrame] = None,
                             test_has_target: bool = True, raw_test_rows: Optional[pd.DataFrame] = None,
@@ -3661,6 +4046,7 @@ def run_regression_workflow(df: pd.DataFrame, is_standard: bool, test_df: Option
 # INPUT   : y_train (pd.Series) - training classes as numbers
 # OUTPUT  : str - "none", "threshold", "under", "over", "smote", "ensemble" or "cost"
 # ------------------------------------------------------------------------------------
+# >>> [choose_imbalance_technique_interactively] Ask the user which class-imbalance technique to use
 @log_pipeline_step("Ask the user which class-imbalance technique to use")
 def choose_imbalance_technique_interactively(y_train: pd.Series) -> str:
     counts = pd.Series(y_train).value_counts()
@@ -3700,6 +4086,7 @@ def choose_imbalance_technique_interactively(y_train: pd.Series) -> str:
 # INPUT   : technique (str), y_train (pd.Series)
 # OUTPUT  : Optional[Any] - the sampler, or None
 # ------------------------------------------------------------------------------------
+# >>> [build_resampler] Build the sampler (undersampling / oversampling / SMOTE) used inside every fold
 @log_pipeline_step("Build the sampler (undersampling / oversampling / SMOTE) used inside every fold")
 def build_resampler(technique: str, y_train: pd.Series) -> Optional[Any]:
     if technique == "under":
@@ -3720,6 +4107,7 @@ def build_resampler(technique: str, y_train: pd.Series) -> Optional[Any]:
 # INPUT   : (none)
 # OUTPUT  : Dict[str, BaseEstimator] - model name -> unfitted model
 # ------------------------------------------------------------------------------------
+# >>> [build_imbalance_ensemble_models] Create the imbalance-aware ensemble models (Balanced Random Forest, Easy Ensemble)
 @log_pipeline_step("Create the imbalance-aware ensemble models (Balanced Random Forest, Easy Ensemble)")
 def build_imbalance_ensemble_models() -> Dict[str, BaseEstimator]:
     return {
@@ -3748,6 +4136,7 @@ def build_imbalance_ensemble_models() -> Dict[str, BaseEstimator]:
 #           test_df, test_has_target, raw_test_rows, edit_recipe - see main()
 # OUTPUT  : None (prints and shows plots)
 # ------------------------------------------------------------------------------------
+# >>> [run_classification_workflow] Run the whole classification pipeline from prepared data to the final exam
 @log_pipeline_step("Run the whole classification pipeline from prepared data to the final exam")
 def run_classification_workflow(df: pd.DataFrame, is_standard: bool, test_df: Optional[pd.DataFrame] = None,
                                 test_has_target: bool = True, raw_test_rows: Optional[pd.DataFrame] = None,
@@ -3800,6 +4189,7 @@ def run_classification_workflow(df: pd.DataFrame, is_standard: bool, test_df: Op
 #           train_columns, raw_feature_columns, target_name, target_placeholder
 # OUTPUT  : Optional[str] - the file path, or None when the user declined
 # ------------------------------------------------------------------------------------
+# >>> [save_trained_model_bundle] Save the trained model and everything needed to predict on new files
 @log_pipeline_step("Save the trained model and everything needed to predict on new files")
 def save_trained_model_bundle(
         model: BaseEstimator, task: str, label_encoder: Optional[LabelEncoder],
@@ -3830,6 +4220,7 @@ def save_trained_model_bundle(
 # INPUT   : model_path (str), new_csv_path (str), output_path (str)
 # OUTPUT  : pd.DataFrame - the original rows plus the predictions
 # ------------------------------------------------------------------------------------
+# >>> [predict_with_saved_model] Load a saved model and predict the target for a new CSV file
 @log_pipeline_step("Load a saved model and predict the target for a new CSV file")
 def predict_with_saved_model(model_path: str, new_csv_path: str,
                              output_path: str = "new_predictions.csv") -> pd.DataFrame:
@@ -3838,7 +4229,7 @@ def predict_with_saved_model(model_path: str, new_csv_path: str,
         print(f"Warning: the model was saved with scikit-learn {bundle['sklearn_version']}, "
               f"you have {sklearn.__version__}. Results may differ or loading may fail.")
     target = bundle["target_name"]
-    original_rows = pd.read_csv(new_csv_path)
+    original_rows = load_csv_dataset(new_csv_path, bundle.get("keep_as_text_cols"))
 
     raw = original_rows.drop(columns=[target], errors="ignore").copy()
     raw[target] = bundle["target_placeholder"]                  # placeholder, never used for predicting
@@ -3885,6 +4276,7 @@ def predict_with_saved_model(model_path: str, new_csv_path: str,
 # INPUT   : file_path (str) - path of the CSV file (the last column is the target)
 # OUTPUT  : None
 # ------------------------------------------------------------------------------------
+# >>> [main] Entry point: runs all stages in order
 def main(file_path: str,
          test_file_path: Optional[str] = None,
          ask_about_test_file: bool = True) -> None:

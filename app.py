@@ -5,14 +5,15 @@ HOW THE TWO FILES WORK TOGETHER
   automl_pipeline.py  = YOUR code, unchanged (save it with exactly this name, next to this file).
   app.py              = this file: the web pages. It CALLS your functions, so whenever you improve a
                         function in automl_pipeline.py the website uses the improved version.
-  The only places where this file replaces your code are the parts that used `input()` (typing in a
-  terminal). On the website those questions became buttons, sliders and tables.
+  The ML decisions (splitting, cleaning, outliers, model scoring, tuning setup, threshold, final test)
+  live in automl_pipeline.py. This file collects choices and draws results. It still does some
+  display-only calculations for previews and charts.
 
 RUN IT:   streamlit run app.py
 """
 import os
 os.environ.setdefault("MPLBACKEND", "Agg")      # your pipeline imports matplotlib: never open desktop windows
-
+import re
 import ast
 import functools
 import html as _html
@@ -161,29 +162,19 @@ def is_binary() -> bool:
 # =====================================================================================
 @ap.log_pipeline_step("Remove or keep classes that have too few rows (decision taken on the website)")
 def _rare_classes_from_app(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
-    start = df
-    counts = df[target_col].value_counts()
-    removed: Dict[str, int] = {}
-    tiny = counts[counts < ap.MIN_CLASS_ROWS].index
-    if len(tiny) > 0:
-        removed.update({str(k): int(counts[k]) for k in tiny})
-        df = df[~df[target_col].isin(tiny)].copy()
-        counts = df[target_col].value_counts()
-    rare = counts[counts < ap.RARE_CLASS_WARN].index
-    if len(rare) > 0:
-        if str(S.get("rare_choice", "")).startswith("Drop"):
-            removed.update({str(k): int(counts[k]) for k in rare})
-            df = df[~df[target_col].isin(rare)].copy()
-        else:
-            audit("Small classes kept (your choice)", f"Classes under {ap.RARE_CLASS_WARN} rows were kept; their scores will be less stable.",
-                  items=[f"class '{k}': {int(counts[k])} rows" for k in rare])
+    drop_small = str(S.get("rare_choice", "")).startswith("Drop")
+    out = ap.remove_rare_classes(df, target_col, drop_small)
+    before, after = df[target_col].value_counts(), out[target_col].value_counts()
+    removed = [k for k in before.index if k not in after.index]
+    kept_small = after[after < ap.RARE_CLASS_WARN]
+    if len(kept_small):
+        audit("Small classes kept (your choice)", f"Classes under {ap.RARE_CLASS_WARN} rows were kept; their scores will be less stable.",
+              items=[f"class '{k}': {int(v)} rows" for k, v in kept_small.items()])
     if removed:
         audit("Rare classes removed", "Too few rows to split into train/test or to cross-validate.",
-              rows=(len(start), len(df)), items=[f"class '{k}': {v} rows" for k, v in removed.items()],
-              removed=start.loc[~start.index.isin(df.index)])
-    if df[target_col].nunique() < 2:
-        raise ValueError("Pipeline Halted: need at least 2 classes after cleaning.")
-    return df
+              rows=(len(df), len(out)), items=[f"class '{k}': {int(before[k])} rows" for k in removed],
+              removed=df.loc[~df.index.isin(out.index)])
+    return out
 
 
 ap.handle_rare_classes_in_classification_target = _rare_classes_from_app
@@ -276,7 +267,8 @@ def _make_find_index_null(orig):
         items = []
         for c in out:
             miss = df[c].isna().mean()
-            items.append(f"{c} - " + (f"{miss:.0%} of the values are missing (limit 40 %)" if miss > 0.4
+            items.append(f"{c} - " + (f"{miss:.0%} of the values are missing (limit {ap.MISSING_COLUMN_LIMIT:.0%})"
+                                      if miss > ap.MISSING_COLUMN_LIMIT
                                       else "row-number column (unique whole numbers that only go up or down)"))
         audit("Columns dropped: row numbers / mostly empty", "No useful signal for a model." if out else "Checked: no row-number or mostly-empty columns.",
               cols=(df.shape[1] - 1, df.shape[1] - 1 - len(out)), items=items)
@@ -475,11 +467,11 @@ def profile(df: pd.DataFrame) -> pd.DataFrame:
         "example": df.apply(lambda s: str(s.dropna().iloc[0]) if s.notna().any() else "")})
 
 
-def load_csv_upload(f: Any) -> pd.DataFrame:
+def load_csv_upload(f: Any, keep: Optional[List[str]] = None) -> Tuple[pd.DataFrame, str]:
     path = os.path.join(tempfile.gettempdir(), "automl_upload_" + os.path.basename(f.name))
     with open(path, "wb") as fh:
         fh.write(f.getvalue())
-    return ap.load_csv_dataset(path)             # your loader (so it is in the call log)
+    return ap.load_csv_dataset(path, keep), path           # your loader (so it is in the call log)
 
 
 # =====================================================================================
@@ -493,22 +485,30 @@ def page_data() -> None:
     has_test = c2.checkbox("I also have a separate test CSV (otherwise 80 % / 20 % split)")
     test_file = c2.file_uploader("Test CSV (may be without the target column → predictions only)",
                                  type=["csv"], key="up_test") if has_test else None
+    keep_cols = list(S.get("na_keep_cols", S.get("na_keep", [])))      # columns where NA-like words are real answers
     if train_file is None:
         if "loaded_df" not in S:
             st.info("Upload a CSV file to begin.")
             return
-        sig = S["data_sig"]
+        sig = S["data_sig"] if len(S["data_sig"]) >= 5 else tuple(S["data_sig"]) + ((),)
+        if tuple(keep_cols) != sig[4]:
+            reset_after("data")
+            S.pop("audit", None)
+            S["loaded_df"] = ap.load_csv_dataset(S["train_path"], keep_cols)
+            S["loaded_test"] = ap.load_csv_dataset(S["test_path"], keep_cols) if S.get("test_path") else None
+            S["data_sig"] = sig = sig[:4] + (tuple(keep_cols),)
         st.success(f"Using the file you uploaded earlier: **{sig[0]}**" + (f" and test file **{sig[2]}**" if sig[2] else "")
                    + ". Upload a different file above to replace it (this restarts the pipeline).")
         file_size = sig[1]
     else:
-        sig = (train_file.name, train_file.size, test_file.name if test_file else None, test_file.size if test_file else None)
+        sig = (train_file.name, train_file.size, test_file.name if test_file else None,
+               test_file.size if test_file else None, tuple(keep_cols))
         if S.get("data_sig") != sig:
             reset_after("data")
             S.pop("audit", None)
             try:
-                S["loaded_df"] = load_csv_upload(train_file)
-                S["loaded_test"] = load_csv_upload(test_file) if test_file else None
+                S["loaded_df"], S["train_path"] = load_csv_upload(train_file, keep_cols)
+                S["loaded_test"], S["test_path"] = load_csv_upload(test_file, keep_cols) if test_file else (None, None)
             except Exception as e:
                 st.error(f"Could not read the file: {e}")
                 return
@@ -522,10 +522,24 @@ def page_data() -> None:
     m[2].metric("File size", f"{file_size / 1024 / 1024:.2f} MB")
     m[3].metric("Missing cells", f"{100 * df.isna().mean().mean():.1f} %")
     m[4].metric("Duplicate rows", f"{int(df.duplicated().sum()):,}")
+    if S.get("na_report_sig") != sig[:4]:
+        S["na_report"], S["na_report_sig"] = ap.find_na_words_in_file(S["train_path"]), sig[:4]
+    report = S["na_report"]
+    if len(report):
+        with st.expander("⚠ Some cells contain words that are normally treated as missing (NA, N/A, null, ...)", expanded=True):
+            st.write("A word like `NA` can mean 'unknown' **or** 'does not apply' (for example 'no garage'). "
+                     "Select the columns where it is a real answer: those cells are then kept as the text value instead of "
+                     "becoming missing. Empty cells always stay missing.")
+            table(report, hide_index=True)
+            with_words = list(dict.fromkeys(report["column"]))
+            seeded("na_keep_cols", [c for c in S.get("na_keep", []) if c in with_words])
+            S["na_keep"] = st.multiselect("Columns where these words are real answers", with_words, key="na_keep_cols")
+            st.caption("Tip: this suits category-like columns. In a numeric column, keeping the word turns the whole "
+                       "column into text, so leave numeric columns as missing unless you have a reason.")
 
     target = st.selectbox("Target column (what the model should predict)", list(df.columns),
                           index=list(df.columns).index(S["target_name"]) if S.get("target_name") in df.columns else df.shape[1] - 1,
-                          key=f"target_{hash(sig)}")
+                          key=f"target_{hash(sig[:4])}")
     t1, t2 = st.tabs(["Preview", "Column profile"])
     with t1:
         table(df.head(10))
@@ -565,12 +579,15 @@ def page_data() -> None:
 #  PAGE 2 - COLUMNS (split / convert / drop / formulas) + execution mode
 # =====================================================================================
 def make_recipe(ops: List[dict]) -> Dict[str, Any]:
-    r: Dict[str, Any] = {"splits": [], "dtype_conversions": {}, "dropped_columns": [],
-                         "new_columns": [], "formula_source_columns": []}
+    r: Dict[str, Any] = {"splits": [], "regex_extractions": [], "dtype_conversions": {}, "dropped_columns": [],
+                         "new_columns": [], "formula_source_columns": []}   
     for op in ops:
         k = op["kind"]
         if k == "split":
             r["splits"].append({key: op[key] for key in ("column", "delimiter", "n_parts", "new_columns", "drop_original", "from_right")})
+        elif k == "regex":
+            r["regex_extractions"].append({key: op[key] for key in
+                                           ("column", "pattern", "new_columns", "drop_original", "fill_value")})
         elif k == "dtype":
             r["dtype_conversions"][op["column"]] = op["dtype"]
         elif k == "drop":
@@ -588,6 +605,10 @@ def edit_pipeline(raw: pd.DataFrame, ops: List[dict], target: str):
     for s in r["splits"]:
         if s["column"] in df.columns:
             ap.split_column_into_parts(df, s["column"], s["delimiter"], s["n_parts"], s["new_columns"], s["drop_original"], s["from_right"])
+    for rx in r["regex_extractions"]:
+        if rx["column"] in df.columns:
+            ap.extract_column_with_regex(df, rx["column"], rx["pattern"], rx["new_columns"],
+                                         rx["drop_original"], rx["fill_value"])
     for col, dt in r["dtype_conversions"].items():
         if col in df.columns:
             ap.convert_column_to_dtype(df, col, dt)
@@ -596,9 +617,11 @@ def edit_pipeline(raw: pd.DataFrame, ops: List[dict], target: str):
     for name, f in r["new_columns"]:
         df.insert(len(df.columns) - 1, name, df.eval(f))
     names: set = set()
-    for _, f in r["new_columns"]:
-        names |= {n.id for n in ast.walk(ast.parse(f, mode="eval")) if isinstance(n, ast.Name)}
-    r["formula_source_columns"] = [c for c in names if c in df.columns and c != target]
+    for op in ops:                                              # only formulas whose sources should be removed
+        if op["kind"] == "formula" and not op.get("keep_sources", False):
+            names |= {n.id for n in ast.walk(ast.parse(op["formula"], mode="eval")) if isinstance(n, ast.Name)}
+    created = {name for name, _ in r["new_columns"]}            # never remove a column that a formula created
+    r["formula_source_columns"] = [c for c in names if c in df.columns and c != target and c not in created]
     df = df.drop(columns=r["formula_source_columns"])
     return df, r, df_pre
 
@@ -615,6 +638,12 @@ def audit_column_edits(raw: pd.DataFrame, df: pd.DataFrame, raw_test: Optional[p
               f"Cut at the delimiter {s['delimiter']!r} (counting from the {'right' if s['from_right'] else 'left'}). "
               + ("The original column was removed." if s["drop_original"] else "The original column was kept."),
               items=[f"new column: {c}" for c in s["new_columns"]])
+    for rx in recipe["regex_extractions"]:
+        audit(f"Column '{rx['column']}' split with a regular expression",
+              f"Pattern {rx['pattern']!r}. Rows that do not match "
+              + (f"were filled with '{rx['fill_value']}'." if rx["fill_value"] else "stay missing.")
+              + (" The original column was removed." if rx["drop_original"] else " The original column was kept."),
+              items=[f"new column: {c}" for c in rx["new_columns"]])
     for col, dt in recipe["dtype_conversions"].items():
         audit(f"Column '{col}' converted to {dt}", "Values that cannot be converted become empty (missing).")
     if recipe["dropped_columns"]:
@@ -634,8 +663,9 @@ def audit_column_edits(raw: pd.DataFrame, df: pd.DataFrame, raw_test: Optional[p
 SPLIT_KEYS = ["split_col", "split_delims", "split_custom", "split_max", "split_dir", "split_keep"]
 DTYPE_KEYS = ["dt_col", "dt_kind"]
 DROP_KEYS = ["drop_pick"]
-FORMULA_KEYS = ["f_name", "f_formula"]
-ALL_EDIT_KEYS = SPLIT_KEYS + DTYPE_KEYS + DROP_KEYS + FORMULA_KEYS
+FORMULA_KEYS = ["f_name", "f_formula", "f_keep"]
+REGEX_KEYS = ["rx_col", "rx_pattern", "rx_names", "rx_keep", "rx_fill"]
+ALL_EDIT_KEYS = SPLIT_KEYS + DTYPE_KEYS + DROP_KEYS + FORMULA_KEYS + REGEX_KEYS
 AUTO_MAX_PARTS = 50      # upper limit used when the number of new columns is detected automatically
 SPLIT_KEYS = ["split_col", "split_delims", "split_custom", "split_max_txt", "split_dir", "split_keep"]
 
@@ -677,6 +707,33 @@ COMMON_DELIMS = {"comma ( , )": ",", "space": " ", "hyphen ( - )": "-", "undersc
                  "backslash ( \\ )": "\\", "semicolon ( ; )": ";", "colon ( : )": ":", "pipe ( | )": "|",
                  "dot ( . )": ".", "tab": "\t"}
 
+def unique_values_table(s: pd.Series) -> pd.DataFrame:
+    """The distinct values of a column, most frequent first. A value with a space at the start or the end is shown in quotes."""
+    values = s.value_counts(dropna=False).index
+    shown = []
+    for v in values:
+        if pd.isna(v):
+            shown.append("(missing)")
+        else:
+            text = str(v)
+            shown.append(repr(text) if text != text.strip() else text)
+    return pd.DataFrame({"value": shown})
+
+
+def show_unique_values(df_pre: pd.DataFrame, target: str) -> None:
+    """Panel on the Columns page: the distinct values of any text column, so the user can see them before editing."""
+    text_cols = [c for c in df_pre.columns if pd.api.types.is_string_dtype(df_pre[c])]
+    if not text_cols:
+        return
+    with st.expander("🔍 Look at the values of a text column", expanded=True):
+        if S.get("inspect_col") not in text_cols:          # the column may have been split or dropped meanwhile
+            S.pop("inspect_col", None)
+        col = st.selectbox("Text column to inspect", text_cols, key="inspect_col",
+                           format_func=lambda c: c + ("  (target)" if c == target else ""))
+        tbl = unique_values_table(df_pre[col])
+        st.write(f"**{len(tbl):,}** unique value(s)" + (" (showing the first 300)" if len(tbl) > 300 else ""))
+        table(tbl.head(300), hide_index=True, height=min(35 * len(tbl.head(300)) + 38, 300))
+
 def describe_op(o: dict) -> str:
     """One readable sentence for an edit (the stored recipe itself is not changed)."""
     names = {" ": "space", "\t": "tab", ",": "comma", "-": "hyphen", "_": "underscore", "/": "slash",
@@ -686,11 +743,15 @@ def describe_op(o: dict) -> str:
         delims = ", ".join(names.get(x, repr(x)) for x in d)
         return (f"Split '{o['column']}' at {delims} (from the {'right' if o['from_right'] else 'left'}) into "
                 f"{', '.join(o['new_columns'])}; original {'removed' if o['drop_original'] else 'kept'}")
+    if o["kind"] == "regex":
+        return (f"Extract from '{o['column']}' with regex {o['pattern']} into {', '.join(o['new_columns'])}; "
+                f"original {'removed' if o['drop_original'] else 'kept'}")
     if o["kind"] == "dtype":
         return f"Convert '{o['column']}' to {o['dtype']}"
     if o["kind"] == "drop":
         return f"Drop '{o['column']}'"
-    return f"New column '{o['name']}' = {o['formula']}"
+    return (f"New column '{o['name']}' = {o['formula']}; source columns "
+            f"{'kept' if o.get('keep_sources') else 'removed'}")
 
 def page_columns() -> None:
     require("raw_df")
@@ -709,9 +770,12 @@ def page_columns() -> None:
     st.caption(f"Edits recorded so far: {len(ops)}")
     if "_edit_flash" in S:
         st.success(S.pop("_edit_flash"))
-
-    t_split, t_type, t_drop, t_formula = st.tabs(["✂ Split a text column", "🔁 Change data type", "🗑 Drop columns", "➕ New columns (formulas)"])
-    with t_split:
+    show_unique_values(df_pre, target)
+    EDIT_SECTIONS = ["✂ Split a text column", "🔎 Extract with regex", "🔁 Change data type",
+                     "🗑 Drop columns", "➕ New columns (formulas)"]
+    section = st.radio("What do you want to do?", EDIT_SECTIONS, horizontal=True, key="edit_section",
+                       label_visibility="collapsed")
+    if section == EDIT_SECTIONS[0]:
         text_cols = [c for c in df_pre.columns if c != target and pd.api.types.is_string_dtype(df_pre[c])]
         if not text_cols:
             st.info("No text columns to split.")
@@ -767,7 +831,7 @@ def page_columns() -> None:
                               args=({"kind": "split", "column": col, "delimiter": delimiter, "n_parts": n,
                                      "new_columns": new_names, "drop_original": not keep, "from_right": from_right},
                                     SPLIT_KEYS))
-    with t_type:
+    elif section == EDIT_SECTIONS[2]:
         str_cols = [c for c in df_pre.columns if c != target and pd.api.types.is_string_dtype(df_pre[c])]
         if not str_cols:
             st.info("No text columns to convert.")
@@ -782,32 +846,99 @@ def page_columns() -> None:
             table(pd.concat([df_pre[col].rename("before"), tmp[col].rename("after")], axis=1).head(8))
             st.button("Apply conversion", key="dt_apply", on_click=commit_op,
                       args=({"kind": "dtype", "column": col, "dtype": dt}, DTYPE_KEYS))
-    with t_drop:
+    elif section == EDIT_SECTIONS[3]:
         picks = st.multiselect("Columns to drop (the target can never be dropped)",
                                [c for c in df_pre.columns if c != target], key="drop_pick")
         if picks:
             st.button("Drop selected columns", key="drop_apply", on_click=commit_drop, args=(list(picks),))
-    with t_formula:
-        st.write("Build a new column from existing ones, e.g. `weight / (height*height)`. "
-                 "Columns used in formulas are removed afterwards (as in your pipeline).")
+    elif section == EDIT_SECTIONS[4]:
+        st.write("Build a new column from existing ones, e.g. `weight / (height*height)`.")
         fname = st.text_input("Name of the new column", key="f_name")
         formula = st.text_input("Formula (use column names exactly as written)", key="f_formula")
+        keep_src = st.checkbox("Keep the columns used in the formula in the table", key="f_keep",
+                               help="Unticked (default): the columns used in the formula are removed after the new column is "
+                                    "created. Ticked: they stay in the table next to the new column.")
         if fname and formula:
             try:
                 with quiet_log():
                     preview = df_pre.eval(formula)
+                used = [n.id for n in ast.walk(ast.parse(formula, mode="eval"))
+                        if isinstance(n, ast.Name) and n.id in df_pre.columns and n.id != target]
+                used = list(dict.fromkeys(used))
                 if fname in df_pre.columns:
                     st.error("A column with this name already exists.")
                 else:
+                    if used:
+                        st.caption(("These columns stay in the table: " if keep_src else "These columns will be removed: ")
+                                   + ", ".join(used))
                     table(pd.DataFrame({fname: preview}).head(8))
                     st.button("Add this new column", key="f_apply", on_click=commit_op,
-                              args=({"kind": "formula", "name": fname, "formula": formula}, FORMULA_KEYS))
+                              args=({"kind": "formula", "name": fname, "formula": formula, "keep_sources": keep_src},
+                                    FORMULA_KEYS))
             except Exception as e:
                 st.error(f"Formula problem: {e}")
 
+    elif section == EDIT_SECTIONS[1]:
+        rx_cols = [c for c in df_pre.columns if c != target and pd.api.types.is_string_dtype(df_pre[c])]
+        if not rx_cols:
+            st.info("No text columns to extract from.")
+        else:
+            st.write(r"Pull parts out of a text column with a regular expression. Every **capture group** `( ... )` becomes "
+                     r"one new column. Example for names like `Braund, Mr. Owen Harris`: `,\s*([^.]+)\.` gives the title (`Mr`). "
+                     "Add `(?i)` at the start to ignore upper/lower case.")
+            col = st.selectbox("Text column", rx_cols, key="rx_col")
+            pattern = st.text_input("Regular expression (with at least one capture group)", key="rx_pattern",
+                                    placeholder=r",\s*([^.]+)\.")
+            names_txt = st.text_input("Names of the new columns (optional, separated by commas)", key="rx_names",
+                                      placeholder="leave empty for automatic names (named groups (?P<Title>...) keep their name)")
+            fill = st.text_input("Value for rows that do not match (optional)", key="rx_fill",
+                                 placeholder="leave empty to keep them missing, or type e.g. Unknown").strip()
+            keep = st.checkbox("Keep the original column as well", key="rx_keep")
+            if pattern:
+                compiled, n_groups = None, 0
+                try:
+                    compiled = re.compile(pattern)
+                    n_groups = compiled.groups
+                except re.error as e:
+                    st.error(f"This is not a valid regular expression: {e}")
+                if compiled is not None and n_groups == 0:
+                    st.warning("The expression needs at least one capture group: put the part you want to keep inside ( ).")
+                if n_groups:
+                    by_index = {i - 1: n for n, i in compiled.groupindex.items()}
+                    defaults = [by_index.get(i, f"{col}_extract" if n_groups == 1 else f"{col}_extract{i + 1}")
+                                for i in range(n_groups)]
+                    typed = [x.strip() for x in names_txt.split(",") if x.strip()]
+                    names: Optional[List[str]] = typed or defaults
+                    if len(names) != n_groups:
+                        st.error(f"The expression has {n_groups} capture group(s), so type exactly {n_groups} name(s) or leave the box empty.")
+                        names = None
+                    elif len(set(names)) != len(names) or any(nm in df_pre.columns for nm in names):
+                        st.error("Every new column needs a name that is different from the others and from the existing columns.")
+                        names = None
+                    if names:
+                        with quiet_log():
+                            parts = ap.extract_regex_groups(df_pre[col], pattern)
+                        hit = parts.notna().any(axis=1)
+                        total, matched = len(parts), int(hit.sum())
+                        st.write(f"**{matched:,}** of {total:,} rows match ({100 * matched / max(total, 1):.1f} %); "
+                                 f"**{total - matched:,}** do not" + (f" and get '{fill}'." if fill else " and stay missing."))
+                        shown = parts.copy()
+                        shown.columns = names
+                        if fill:
+                            shown = shown.fillna(fill)
+                        table(pd.concat([df_pre[col].rename("original"), shown], axis=1).head(8))
+                        if total - matched:
+                            with st.expander(f"Show rows that do not match (first 50 of {total - matched:,})"):
+                                table(df_pre.loc[~hit, [col]].head(50))
+                        if matched == 0:
+                            st.warning("No row matches, so nothing would be created. Check the expression.")
+                        else:
+                            st.button(f"Create {n_groups} new column(s) from '{col}'", key="rx_create", on_click=commit_op,
+                                      args=({"kind": "regex", "column": col, "pattern": pattern, "new_columns": names,
+                                             "drop_original": not keep, "fill_value": fill or None}, REGEX_KEYS))
     st.subheader("Your edits so far")
     if ops:
-        nice = {"split": "Split", "dtype": "Convert type", "drop": "Drop", "formula": "New column"}
+        nice = {"split": "Split", "dtype": "Convert type", "drop": "Drop", "formula": "New column", "regex": "Regex extract"}
         table(pd.DataFrame([{"#": i + 1, "action": nice[o["kind"]], "what happened": describe_op(o)}
                             for i, o in enumerate(ops)]), hide_index=True)
         b1, b2 = st.columns(2)
@@ -857,15 +988,7 @@ def page_columns() -> None:
 #  PAGE 3 - TASK DETECTION, CLEANING, SPLIT
 # =====================================================================================
 def detect_task(df: pd.DataFrame) -> Tuple[str, bool, int]:
-    """Same rule as your detect_problem_type_from_target, without typing. Returns (task, ambiguous, n_unique)."""
-    y = df[df.columns[-1]].dropna()
-    n_unique = y.nunique()
-    is_text = (pd.api.types.is_object_dtype(y) or pd.api.types.is_string_dtype(y) or isinstance(y.dtype, pd.CategoricalDtype))
-    if is_text or pd.api.types.is_bool_dtype(y):
-        return "classification", False, n_unique
-    if n_unique <= 15 and n_unique / len(y) <= 0.3:
-        return "classification", True, n_unique
-    return "regression", False, n_unique
+    return ap.describe_target_type(df[df.columns[-1]].dropna())
 
 
 def page_split() -> None:
@@ -882,39 +1005,66 @@ def page_split() -> None:
 
     if task == "classification":
         counts = df[target].dropna().value_counts()
+        train_counts = counts
+        if S["test_df"] is None:
+            try:
+                with quiet_log():
+                    train_counts = ap.split_raw_data_before_cleaning(df, task)[0][target].value_counts()
+            except ValueError:
+                pass                       # too little data to split: the button below shows the error
         cdf = counts.reset_index()
         cdf.columns = ["class", "rows"]
         plot(px.bar(cdf, x="class", y="rows", title="Rows per class", log_y=counts.max() / max(counts.min(), 1) > 50))
         tiny = counts[counts < ap.MIN_CLASS_ROWS]
-        rare = counts[(counts >= ap.MIN_CLASS_ROWS) & (counts < ap.RARE_CLASS_WARN)]
+        rare = train_counts[(train_counts >= ap.MIN_CLASS_ROWS) & (train_counts < ap.RARE_CLASS_WARN)]
         if len(tiny):
             st.warning(f"Classes with fewer than {ap.MIN_CLASS_ROWS} rows cannot be split and are removed automatically: {tiny.to_dict()}")
         if len(rare):
-            st.warning(f"Small classes (under {ap.RARE_CLASS_WARN} rows): {rare.to_dict()}. Keeping them means fewer CV folds and unstable per-class scores; "
+            st.warning(f"Small classes (under {ap.RARE_CLASS_WARN} training rows): {rare.to_dict()}. Keeping them means fewer CV folds and unstable per-class scores; "
                        "dropping them means the model can never predict them.")
             st.radio("What should happen to the small classes?", ["Keep them", "Drop those rows"], horizontal=True, key="rare_choice")
     else:
         y = df[target].dropna()
         plot(px.histogram(y, nbins=40, title=f"Target distribution (skew {y.skew():.2f}) - the models learn on a Yeo-Johnson transformed target automatically"))
 
+    feature_cols = [c for c in df.columns if c != target]
+    miss_tbl = (df[feature_cols].isna().mean() * 100).round(1)
+    miss_tbl = miss_tbl[miss_tbl > 0].sort_values(ascending=False)
+    if len(miss_tbl):
+        with st.expander(f"Missing values per column ({len(miss_tbl)} column(s) have gaps)"):
+            table(miss_tbl.rename("% missing").reset_index().rename(columns={"index": "column"}), hide_index=True)
+    seeded("miss_limit", S.get("miss_limit_saved", 40))
+    S["miss_limit_saved"] = st.slider("Drop feature columns with more than this share of missing values (%)", 10, 100, step=5,
+                                      key="miss_limit",
+                                      help="40 is a common rule of thumb, not a law. Lower it when gaps cannot be filled "
+                                           "reliably; raise it when 'missing' itself carries meaning or you have many rows.")
+    ap.MISSING_COLUMN_LIMIT = S["miss_limit_saved"] / 100
     if st.button("Run cleaning & split", type="primary"):
         audit_clear_from(PAGES[2])
         S["_audit_ctx"] = "Training data"
         try:
             with st.status("Cleaning and splitting…", expanded=True) as status:
+                train_df, test_df = df, S["test_df"]
+                if test_df is None:
+                    st.write("Setting the hidden test rows aside BEFORE any cleaning…")
+                    train_df, test_df = ap.split_raw_data_before_cleaning(df, task)
+                    gone = df.loc[~df.index.isin(train_df.index.union(test_df.index))]
+                    audit("Test rows set aside before cleaning",
+                          "Also removed rows with no target, exact duplicates, and classes too small to split.",
+                          rows=(len(df), len(train_df) + len(test_df)), removed=gone)
                 st.write("Removing useless rows/columns (row numbers, mostly-empty, duplicates, constants, dates → numbers)…")
-                x, y, drop_cols = ap.clean_dataset_and_split_features_target(df, task=task)
+                x, y, drop_cols = ap.clean_dataset_and_split_features_target(train_df, task=task)
                 continuous_cols, categorical_cols = ap.separate_continuous_and_categorical_columns(x)
-                st.write("Splitting into training and hidden test data…")
-                S["_audit_ctx"] = "Test file"
+                st.write("Preparing training and hidden test data…")
+                S["_audit_ctx"] = "Test file" if S["test_df"] is not None else "Test data"
                 x_train, x_test, y_train, y_test = ap.split_into_train_and_test_sets(
-                    x, y, drop_cols, S["test_df"], task, S["test_has_target"])
+                    x, y, drop_cols, test_df, task, S["test_has_target"])
                 S["_audit_ctx"] = "Training data"
                 n_test_before = len(x_test)
                 le = None
                 if task == "classification":
                     x_test, y_train, y_test, le = ap.encode_classification_target_labels(
-                        x_test, y_train, y_test, has_separate_test_file=(S["test_df"] is not None))
+                        x_test, y_train, y_test, has_separate_test_file=True)
                 audit("Train / test split",
                       ("Your separate test file was cleaned with the same drop list as the training data." if S["test_df"] is not None
                        else "Random 80 % / 20 % split (same seed every run)" + (", keeping the class proportions equal (stratified)." if task == "classification" else ".")),
@@ -930,13 +1080,13 @@ def page_split() -> None:
         reset_after("split")
         S.update(task=task, x_train=x_train, x_test=x_test, y_train=y_train, y_test=y_test, drop_cols=drop_cols,
                  continuous_cols=continuous_cols, categorical_cols=categorical_cols, label_encoder=le,
-                 clean_info={"rows_in": len(df), "rows_clean": len(x)})
+                 clean_info={"rows_in": len(train_df), "rows_clean": len(x)})
 
     if "x_train" not in S:
         return
     info = S["clean_info"]
     m = st.columns(4)
-    m[0].metric("Rows before → after cleaning", f"{info['rows_in']:,} → {info['rows_clean']:,}")
+    m[0].metric("Training rows before → after cleaning", f"{info['rows_in']:,} → {info['rows_clean']:,}")
     m[1].metric("Training rows", f"{len(S['x_train']):,}")
     m[2].metric("Test rows", f"{len(S['x_test']):,}")
     m[3].metric("Features", S["x_train"].shape[1])
@@ -980,70 +1130,40 @@ def apply_outlier_choices(oc: Dict[str, dict]) -> None:
     """Apply the outlier / skew choices made on the website (same order of work as your pipeline)"""
     audit_clear_from(PAGES[3])
     S["_audit_ctx"] = "Training data"
-    cont, cat = S["continuous_cols"], S["categorical_cols"]
-    xtc, xtcat, ytr = S["x_train"][cont].copy(), S["x_train"][cat].copy(), S["y_train"]
-    xec, xecat, yte = S["x_test"][cont].copy(), S["x_test"][cat].copy(), S["y_test"]
-    n_train0, n_test0 = len(xtc), len(xec)
     keep_all_test = not S["test_has_target"]
-    clip_cols: List[str] = []
-    power_cols: List[str] = []
-    rows_to_remove: set = set()
-    removed_err = 0
-    for col in cont:
-        cfg = oc.get(col, {"rule": "", "action": ACTIONS[0], "yj": False})
-        if cfg["rule"].strip():
-            conds, _ = ap.parse_removal_conditions(cfg["rule"])
-            bad_tr = pd.Series(False, index=xtc.index)
-            bad_te = pd.Series(False, index=xec.index)
-            for op, v in conds:
-                bad_tr |= ap.rows_matching_condition(xtc[col], op, v)
-                bad_te |= ap.rows_matching_condition(xec[col], op, v)
-            if bad_tr.sum() + bad_te.sum() > 0:
-                before = len(xtc)
-                keep_tr, keep_te = ~bad_tr, ~bad_te
-                if keep_all_test:
-                    keep_te = pd.Series(True, index=bad_te.index)
-                removed_err += int(bad_tr.sum())
-                audit(f"'{col}': impossible values removed ({cfg['rule']})",
-                      f"{int(bad_tr.sum())} training rows" + ("" if keep_all_test else f" and {int(bad_te.sum())} test rows")
-                      + " deleted." + (" Test rows are kept because the test file has no answers and every row needs a prediction." if keep_all_test else ""),
-                      rows=(before, before - int(bad_tr.sum())), removed=S["x_train"].loc[bad_tr.index[bad_tr]])
-                xtcat, ytr, xtc = xtcat[keep_tr].copy(), ap.select_rows_by_keep_mask(ytr, keep_tr), xtc[keep_tr].copy()
-                xecat, yte, xec = xecat[keep_te].copy(), ap.select_rows_by_keep_mask(yte, keep_te), xec[keep_te].copy()
-            else:
-                audit(f"'{col}': impossible-values rule ({cfg['rule']})", "Checked: no row matches, nothing removed.")
-        lower, upper = xtc[col].quantile(0.01), xtc[col].quantile(0.99)
-        if cfg["action"] == ACTIONS[1]:
-            clip_cols.append(col)
-            n_clip = int(((xtc[col] < lower) | (xtc[col] > upper)).sum())
-            audit(f"'{col}': outliers clipped", f"Values below {lower:.4g} are raised to it and values above {upper:.4g} are lowered to it "
-                  f"({n_clip} training values affected). The bounds are learned inside every cross-validation fold; test values use the training bounds.")
-        elif cfg["action"] == ACTIONS[2]:
-            mask = (xtc[col] < lower) | (xtc[col] > upper)
-            rows_to_remove |= set(xtc.index[mask])
-            audit(f"'{col}': outlier rows removed", f"{int(mask.sum())} training rows lie outside [{lower:.4g}, {upper:.4g}]. The test set is not touched.",
-                  removed=S["x_train"].loc[xtc.index[mask]])
-        if cfg["yj"]:
-            power_cols.append(col)
-            s = xtc[col].clip(lower, upper) if col in clip_cols else xtc[col]
-            skew_b, skew_a = s.skew(), float("nan")
-            try:
-                skew_a = pd.Series(PowerTransformer(method="yeo-johnson").fit_transform(s.dropna().astype(float).to_frame()).ravel()).skew()
-            except Exception:
-                pass
-            audit(f"'{col}': Yeo-Johnson applied", f"Reduces skew: {skew_b:.2f} → {skew_a:.2f}. Fitted inside every cross-validation fold.")
-    if rows_to_remove:
-        keep = pd.Series(~xtc.index.isin(rows_to_remove), index=xtc.index)
-        xtc, xtcat, ytr = xtc[keep].copy(), xtcat[keep].copy(), ap.select_rows_by_keep_mask(ytr, keep)
-    xtc, xtcat, xec, xecat, ytr, yte = ap.reset_row_indexes_for_alignment(xtc, xtcat, xec, xecat, ytr, yte)
-    audit("Outlier step finished", "Nothing was removed or changed in the rows." if (n_train0 == len(xtc) and n_test0 == len(xec)) else "",
-          rows=(n_train0, len(xtc)), items=[f"training rows: {n_train0:,} → {len(xtc):,}", f"test rows: {n_test0:,} → {len(xec):,}",
-                                              f"clipped: {', '.join(clip_cols) or 'none'}", f"Yeo-Johnson: {', '.join(power_cols) or 'none'}"])
-    reset_after("outliers")
-    S.update(xo_train_con=xtc, xo_train_cat=xtcat, xo_test_con=xec, xo_test_cat=xecat, yo_train=ytr, yo_test=yte,
-             clip_cols=clip_cols, power_cols=power_cols,
-             outlier_info={"error_rows": removed_err, "outlier_rows": len(rows_to_remove)})
 
+    def report(kind: str, e: Dict[str, Any]) -> None:
+        col = e["column"]
+        if kind == "rule":
+            audit(f"'{col}': impossible values removed ({e['rule']})",
+                  f"{e['train']} training rows" + ("" if keep_all_test else f" and {e['test']} test rows") + " deleted."
+                  + (" Test rows are kept because the test file has no answers and every row needs a prediction." if keep_all_test else ""),
+                  rows=(e["before"], e["before"] - e["train"]), removed=S["x_train"].loc[e["index"]])
+        elif kind == "rule_no_match":
+            audit(f"'{col}': impossible-values rule ({e['rule']})", "Checked: no row matches, nothing removed.")
+        elif kind == "clip":
+            audit(f"'{col}': outliers clipped", f"Values below {e['lower']:.4g} are raised to it and values above {e['upper']:.4g} are lowered to it "
+                  f"({e['count']} training values affected). The bounds are learned inside every cross-validation fold; test values use the training bounds.")
+        elif kind == "remove":
+            audit(f"'{col}': outlier rows removed", f"{e['count']} training rows lie outside [{e['lower']:.4g}, {e['upper']:.4g}]. The test set is not touched.",
+                  removed=S["x_train"].loc[e["index"]])
+        else:
+            audit(f"'{col}': Yeo-Johnson applied", f"Reduces skew: {e['before']:.2f} → {e['after']:.2f}. Fitted inside every cross-validation fold.")
+
+    action_codes = dict(zip(ACTIONS, ["none", "clip", "remove"]))
+    choices = {col: {**cfg, "action": action_codes[cfg["action"]]} for col, cfg in oc.items()}
+    r = ap.apply_outlier_and_skew_choices(S["x_train"], S["x_test"], S["y_train"], S["y_test"],
+                                          S["continuous_cols"], S["categorical_cols"], choices, keep_all_test, report)
+    n_train0, n_test0 = len(S["x_train"]), len(S["x_test"])
+    n_train, n_test = len(r["x_train_con"]), len(r["x_test_con"])
+    audit("Outlier step finished", "Nothing was removed or changed in the rows." if (n_train0, n_test0) == (n_train, n_test) else "",
+          rows=(n_train0, n_train), items=[f"training rows: {n_train0:,} → {n_train:,}", f"test rows: {n_test0:,} → {n_test:,}",
+                                            f"clipped: {', '.join(r['clip_cols']) or 'none'}", f"Yeo-Johnson: {', '.join(r['power_cols']) or 'none'}"])
+    reset_after("outliers")
+    S.update(xo_train_con=r["x_train_con"], xo_train_cat=r["x_train_cat"], xo_test_con=r["x_test_con"],
+             xo_test_cat=r["x_test_cat"], yo_train=r["y_train"], yo_test=r["y_test"],
+             clip_cols=r["clip_cols"], power_cols=r["power_cols"],
+             outlier_info={"error_rows": r["error_rows"], "outlier_rows": r["outlier_rows"]})
 
 def page_outliers() -> None:
     require("x_train")
@@ -1407,91 +1527,24 @@ TECHNIQUES = {
 
 @tick
 def run_regression_tournament() -> Tuple[pd.DataFrame, Dict[str, Any], Dict[str, str], str]:
-    """Tournament (website): score every regression model with cross-validation and rank by R-squared"""
-    x, y = S["x_train_raw"], S["yo_train"]
-    n = len(x)
-    strategy, kf = ap.choose_regression_evaluation_strategy(n, S["is_standard"])
-    models = {nm: ap.make_full_model_pipeline(S["preprocessor"], S["dropped_cols"], m)
-              for nm, m in ap.build_regression_model_registry(n).items()}
-    if strategy == "single-split":
-        X_tr, X_val, y_tr, y_val = train_test_split(x, y, test_size=0.20, random_state=42)
-    rows, failed = [], {}
+    """Run the pipeline's regression comparison and show a progress bar"""
     bar = st.progress(0.0)
-    for i, (name, model) in enumerate(models.items()):
-        bar.progress(i / len(models), text=f"Scoring {name} ({i + 1}/{len(models)})")
-        t0 = time.time()
-        try:
-            if strategy == "single-split":
-                m = clone(model).fit(X_tr, y_tr)
-                mean_r2, std_r2 = r2_score(y_val, m.predict(X_val)), 0.0
-            else:
-                sc = cross_val_score(model, x, y, cv=kf, scoring="r2", n_jobs=-1, error_score="raise")
-                mean_r2, std_r2 = sc.mean(), sc.std()
-            if not np.isfinite(mean_r2):
-                raise ValueError(f"the score is {mean_r2}")
-        except Exception as e:
-            failed[name] = f"{type(e).__name__}: {str(e)[:200]}"
-            continue
-        rows.append({"model": name, "cv_r2_mean": mean_r2, "cv_r2_std": std_r2, "seconds": round(time.time() - t0, 1)})
+    out = ap.score_regression_models(
+        S["x_train_raw"], S["yo_train"], S["is_standard"], S["preprocessor"], S["dropped_cols"],
+        on_progress=lambda i, n, name: bar.progress(i / n, text=f"Scoring {name} ({i + 1}/{n})"))
     bar.progress(1.0, text="Done")
-    ap.report_failed_models_and_check_any_succeeded(failed, len(rows))
-    lb = pd.DataFrame(rows).sort_values("cv_r2_mean", ascending=False).reset_index(drop=True)
-    return lb, models, failed, strategy
+    return out
 
 
 @tick
 def run_classification_tournament(technique: str, sampler: Any):
-    """Tournament (website): score every classifier with cross-validation (PR-AUC for 2 classes, macro-F1 otherwise)"""
-    x, y = S["x_train_raw"], S["yo_train"]
-    n = len(x)
-    counts = pd.Series(y).value_counts()
-    strategy, kf = ap.choose_classification_evaluation_strategy(n, S["is_standard"], counts)
-    models = {nm: ap.make_full_model_pipeline(S["preprocessor"], S["dropped_cols"], m, sampler)
-              for nm, m in ap.build_classification_model_registry(n, technique, counts).items()}
-    binary = len(counts) == 2
-    minority = int(counts.idxmin())
-    scoring: Dict[str, Any] = {"f1_macro": "f1_macro", "accuracy": "accuracy"}
-    if binary:
-        scoring["pr_auc"] = make_scorer(average_precision_score, response_method="predict_proba", pos_label=minority)
-    if strategy == "single-split":
-        X_tr, X_val, y_tr, y_val = train_test_split(x, y, test_size=0.20, stratify=y, random_state=42)
-    rows, failed, curve_data = [], {}, {}
+    """Run the pipeline's classifier comparison and show a progress bar"""
     bar = st.progress(0.0)
-    for i, (name, model) in enumerate(models.items()):
-        bar.progress(i / len(models), text=f"Scoring {name} ({i + 1}/{len(models)})")
-        t0 = time.time()
-        try:
-            if strategy == "single-split":
-                m = clone(model).fit(X_tr, y_tr)
-                pred = m.predict(X_val)
-                f1, std, acc = f1_score(y_val, pred, average="macro"), 0.0, accuracy_score(y_val, pred)
-                if binary:
-                    col = list(m.classes_).index(minority)
-                    val_score = m.predict_proba(X_val)[:, col]
-                    val_flags = (np.asarray(y_val) == minority).astype(int)
-                    pr = average_precision_score(val_flags, val_score)
-                    curve_data[name] = (val_flags, val_score)
-            else:
-                s = cross_validate(model, x, y, cv=kf, scoring=scoring, n_jobs=-1, error_score="raise", return_estimator=binary)
-                f1, std, acc = s["test_f1_macro"].mean(), s["test_f1_macro"].std(), s["test_accuracy"].mean()
-                if binary:
-                    pr = s["test_pr_auc"].mean()
-                    curve_data[name] = ap.collect_validation_scores_from_fold_models(s["estimator"], kf, x, y, minority)
-            if not np.isfinite(f1):
-                raise ValueError(f"the score is {f1}")
-        except Exception as e:
-            failed[name] = f"{type(e).__name__}: {str(e)[:200]}"
-            continue
-        row = {"model": name, "cv_f1_macro_mean": f1, "cv_f1_macro_std": std, "cv_accuracy_mean": acc}
-        if binary:
-            row["cv_pr_auc_mean"] = pr
-        row["seconds"] = round(time.time() - t0, 1)
-        rows.append(row)
+    out = ap.score_classification_models(
+        S["x_train_raw"], S["yo_train"], S["is_standard"], S["preprocessor"], S["dropped_cols"], technique, sampler,
+        on_progress=lambda i, n, name: bar.progress(i / n, text=f"Scoring {name} ({i + 1}/{n})"))
     bar.progress(1.0, text="Done")
-    ap.report_failed_models_and_check_any_succeeded(failed, len(rows))
-    rank_col = "cv_pr_auc_mean" if binary else "cv_f1_macro_mean"
-    lb = pd.DataFrame(rows).sort_values(rank_col, ascending=False).reset_index(drop=True)
-    return lb, models, curve_data, failed, strategy, rank_col
+    return out
 
 
 def page_tournament() -> None:
@@ -1584,27 +1637,8 @@ def fmt_default(v: Any) -> str:
 @tick
 def start_tuning(name: str, model: Any) -> Dict[str, Any]:
     """Start tuning: score the model with its default settings (training data only)"""
-    task = S["task"]
     x, y = S["x_train_raw"], S["yo_train"]
-    prefix = "model__regressor__" if task == "regression" else "model__"
-    if task == "regression":
-        scoring, label = "r2", "R2"
-    elif pd.Series(y).nunique() == 2:
-        minority = int(pd.Series(y).value_counts().idxmin())
-        scoring = make_scorer(average_precision_score, response_method="predict_proba", pos_label=minority)
-        label = "PR-AUC"
-    else:
-        scoring, label = "f1_macro", "macro-F1"
-    n = len(x)
-    folds = 5 if n <= 10000 else 3
-    if task == "regression":
-        kf = KFold(n_splits=folds, shuffle=True, random_state=42)
-    else:
-        folds = min(folds, int(pd.Series(y).value_counts().min()))
-        kf = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
-    if n < ap.SMALL_DATASET_ROWS:
-        kf = (RepeatedKFold(n_splits=folds, n_repeats=ap.CV_REPEATS_SMALL_DATA, random_state=42) if task == "regression"
-              else RepeatedStratifiedKFold(n_splits=folds, n_repeats=ap.CV_REPEATS_SMALL_DATA, random_state=42))
+    scoring, label, kf, prefix = ap.choose_tuning_setup(S["task"], y)
     mean, std = ap.score_model_with_cross_validation(clone(model), x, y, kf, scoring)
     return {"name": name, "base": model, "prefix": prefix, "scoring": scoring, "label": label, "kf": kf,
             "best_model": clone(model), "best_params": "defaults", "best_mean": mean, "best_std": std,
@@ -1714,29 +1748,7 @@ def page_tune() -> None:
 # =====================================================================================
 def threshold_from_rule(rule: str, y_bin: np.ndarray, score: np.ndarray, value: float) -> Tuple[Optional[float], str]:
     """Same maths as your choose_decision_threshold_from_menu, with sliders instead of typing."""
-    prec, rec, thr = precision_recall_curve(y_bin, score)
-    prec, rec = prec[:-1], rec[:-1]
-    f1 = 2 * prec * rec / np.maximum(prec + rec, 1e-12)
-    n_pos = int((y_bin == 1).sum())
-    n_flagged = len(score) - np.searchsorted(np.sort(score), thr, side="left")
-    stable = n_flagged >= max(5, int(0.01 * n_pos))
-    if not stable.any():
-        stable = np.ones_like(stable)
-    if rule == "default":
-        return 0.5, ""
-    if rule == "f1":
-        return float(thr[np.argmax(f1)]), ""
-    if rule == "precision":
-        ok = (prec >= value) & stable
-        if not ok.any():
-            return None, f"Not reachable. The best precision with a reliable number of flagged cases is {prec[stable].max():.3f}."
-        return float(thr[np.argmax(np.where(ok, rec, -1))]), ""
-    if rule == "recall":
-        ok = rec >= value
-        if not ok.any():
-            return None, f"Not reachable. The best recall is {rec.max():.3f}."
-        return float(thr[np.argmax(np.where(ok, prec, -1))]), ""
-    return float(value), ""
+    return ap.threshold_for_rule(rule, y_bin, score, value)
 
 
 def page_threshold() -> None:
@@ -1830,55 +1842,17 @@ def page_threshold() -> None:
 # =====================================================================================
 @tick
 def run_final_exam() -> None:
-    """Final exam (website): train on all training rows and judge ONCE on the hidden test rows"""
+    """Final exam: the pipeline trains and scores; this only records and stores the result"""
     audit_clear_from(PAGES[9])
-    task, threshold, pos = S["task"], S["threshold"], S["pos"]
-    xtr, ytr, xte, yte = S["x_train_raw"], S["yo_train"], S["x_test_raw"], S["yo_test"]
-    model = clone(S["final_model"]).fit(xtr, ytr)
-    y = np.asarray(yte)
-    res: Dict[str, Any] = {"task": task, "y": y}
-    if task == "regression":
-        pred = model.predict(xte)
-        res.update(pred=pred, r2=r2_score(y, pred), rmse=float(np.sqrt(mean_squared_error(y, pred))),
-                   mae=mean_absolute_error(y, pred),
-                   mape=100 * mean_absolute_percentage_error(y, pred) if np.min(np.abs(y)) > 1e-8 else None)
-        base = DummyRegressor(strategy="mean").fit(np.zeros((len(ytr), 1)), ytr)
-        res["base_r2"] = r2_score(y, base.predict(np.zeros((len(xte), 1))))
-        res["cv"] = S["leaderboard"].loc[0, "cv_r2_mean"]
-        res["verdict"] = ("success", "SUCCESS. The model generalizes well to unseen data.") if res["r2"] > 0.70 else \
-            ("warning", "WARNING. The model struggled on unseen data. It may be overfitting or the data lacks strong signals.")
-    else:
-        names = [str(c) for c in S["label_encoder"].classes_]
-        binary = len(names) == 2
-        labels = np.arange(len(names))
-        proba = model.predict_proba(xte) if hasattr(model, "predict_proba") else None
-        if binary and pos is None:
-            pos = int(pd.Series(ytr).value_counts().idxmin())
-        pred = ap.predict_classes_with_optional_threshold(model, xte, proba, binary, threshold, pos, names)
-        res.update(names=names, binary=binary, pos=pos, pred=pred, proba=proba, threshold=threshold,
-                   acc=accuracy_score(y, pred), bal=balanced_accuracy_score(y, pred), f1=f1_score(y, pred, average="macro"),
-                   mcc=matthews_corrcoef(y, pred), kappa=cohen_kappa_score(y, pred))
-        if proba is not None:
-            try:
-                res["auc"] = roc_auc_score(y, proba[:, 1]) if binary else roc_auc_score(y, proba, multi_class="ovr", average="macro", labels=model.classes_)
-                res["logloss"] = log_loss(y, proba, labels=labels)
-                if binary:
-                    res["prauc"] = average_precision_score((y == pos).astype(int), proba[:, pos])
-            except ValueError:
-                pass
-        res["report"] = pd.DataFrame(classification_report(y, pred, labels=labels, target_names=names, digits=4,
-                                                           zero_division=0, output_dict=True)).T
-        res["cm"] = confusion_matrix(y, pred, labels=labels)
-        base = DummyClassifier(strategy="most_frequent").fit(np.zeros((len(ytr), 1)), ytr)
-        bp = base.predict(np.zeros((len(xte), 1)))
-        res["base_acc"], res["base_f1"] = accuracy_score(y, bp), f1_score(y, bp, average="macro", zero_division=0)
-        res["cv"] = S["leaderboard"].loc[0, "cv_f1_macro_mean"]
-        gain = res["f1"] - res["base_f1"]
-        res["verdict"] = (("success", "SUCCESS. The model is clearly better than the baseline on unseen data.") if gain >= 0.20 else
-                          ("info", "MODEST. The model beats the baseline, but not by a lot. Check the per-class report.") if gain >= 0.05 else
-                          ("warning", "WARNING. The model is barely better than the baseline. The data may lack signal."))
+    model = clone(S["final_model"])
+    res = ap.compute_test_results(model, S["x_train_raw"], S["yo_train"], S["x_test_raw"], S["yo_test"], S["task"],
+                                  S["leaderboard"], S["label_encoder"], S["threshold"], S["pos"])
+    if S["task"] == "regression":
+        level = res["verdict_level"]
+        res["verdict"] = (level, "SUCCESS. The model generalizes well to unseen data." if level == "success" else
+                          "WARNING. The model struggled on unseen data. It may be overfitting or the data lacks strong signals.")
     audit("Final exam", "The model was trained on ALL training rows and tested once on rows it has never seen.",
-          items=[f"training rows: {len(xtr):,}", f"test rows: {len(xte):,}"])
+          items=[f"training rows: {len(S['x_train_raw']):,}", f"test rows: {len(S['x_test_raw']):,}"])
     reset_after("final")
     S["fitted_model"], S["final_results"] = model, res
 
@@ -1890,7 +1864,8 @@ def build_bundle() -> Dict[str, Any]:
             "threshold": S["threshold"], "pos": S["pos"], "edit_recipe": S["edit_recipe"], "drop_cols": S["drop_cols"],
             "train_columns": list(df.columns), "raw_feature_columns": list(S["x_train_raw"].columns),
             "target_name": target, "target_placeholder": df[target].dropna().iloc[0],
-            "sklearn_version": sklearn.__version__, "pandas_version": pd.__version__}
+            "sklearn_version": sklearn.__version__, "pandas_version": pd.__version__,
+            "keep_as_text_cols": list(S.get("na_keep", []))}
 
 
 def show_verdict(res: Dict[str, Any]) -> None:
