@@ -109,9 +109,9 @@ def tick(fn):
 STAGES = ["data", "columns", "split", "outliers", "encoding", "explore", "tournament", "tune", "threshold", "final"]
 OUT = {
     "data": ["raw_df", "raw_test", "target_name"],
-    "columns": ["df", "edit_recipe", "is_standard", "test_df", "test_has_target", "raw_test_rows"],
+    "columns": ["df", "edit_recipe", "is_standard", "test_df", "test_has_target", "raw_test_rows", "late_drops"],
     "split": ["task", "x_train", "x_test", "y_train", "y_test", "drop_cols", "continuous_cols",
-              "categorical_cols", "label_encoder", "clean_info"],
+              "categorical_cols", "label_encoder", "clean_info", "type_pick"],
     "outliers": ["xo_train_con", "xo_train_cat", "xo_test_con", "xo_test_cat", "yo_train", "yo_test",
                  "clip_cols", "power_cols", "outlier_info"],
     "encoding": ["enc_plan", "preprocessor", "x_train_raw", "x_test_raw", "x_train_proc", "x_test_proc"],
@@ -664,7 +664,7 @@ def audit_column_edits(raw: pd.DataFrame, df: pd.DataFrame, raw_test: Optional[p
         S["_audit_ctx"] = "Training data"
 SPLIT_KEYS = ["split_col", "split_delims", "split_custom", "split_max", "split_dir", "split_keep"]
 DTYPE_KEYS = ["dt_col", "dt_kind"]
-DROP_KEYS = ["drop_pick"]
+DROP_KEYS = ["drop_pick", "quick_drop"]
 FORMULA_KEYS = ["f_name", "f_formula", "f_keep"]
 REGEX_KEYS = ["rx_col", "rx_pattern", "rx_names", "rx_keep", "rx_fill"]
 ALL_EDIT_KEYS = SPLIT_KEYS + DTYPE_KEYS + DROP_KEYS + FORMULA_KEYS + REGEX_KEYS
@@ -1060,6 +1060,11 @@ def page_split() -> None:
                 x_train, x_test, y_train, y_test = ap.prepare_test_set(
                     x, y, drop_cols, test_df, task, S["test_has_target"])
                 S["_audit_ctx"] = "Training data"
+                late = S.get("late_drops", [])
+                x, x_train, x_test = (t.drop(columns=late, errors="ignore") for t in (x, x_train, x_test))
+                drop_cols = drop_cols + late
+                continuous_cols = [c for c in continuous_cols if c not in late]
+                categorical_cols = [c for c in categorical_cols if c not in late]
                 n_test_before = len(x_test)
                 le = None
                 if task == "classification":
@@ -1105,7 +1110,33 @@ def page_split() -> None:
         plot(px.bar(both.reset_index().melt("index"), x="index", y="value", color="variable", barmode="group",
                     labels={"index": "class", "value": "share of rows"}, title="Class shares: train vs test (should look alike)"))
     show_audit(PAGES[2])
-    if st.button("Continue → Outliers & Skew", type="primary"):
+
+    st.subheader("Check the categorical columns")
+    st.caption("Remove a column from the box below if it is really a number (a quantity) and should be continuous.")
+    x = S["x_train"]
+    rows = []
+    for c in S["categorical_cols"]:
+        values = x[c].dropna().unique()
+        if pd.api.types.is_numeric_dtype(x[c]):
+            values = np.sort(values)
+        rows.append({"column": c, "unique count": len(values),
+                     "unique values": ", ".join(map(str, values[:30])) + (" …" if len(values) > 30 else "")})
+    if rows:
+        table(pd.DataFrame(rows), hide_index=True)
+    seeded("type_pick", list(S["categorical_cols"]))
+    picked = st.multiselect("Categorical columns", list(x.columns), key="type_pick")
+    continuous = [c for c in x.columns if c not in picked]
+    blocked = [c for c in continuous if not ap.can_be_continuous(x[c])]
+    if blocked:
+        st.error(f"These contain text or True/False, so they must stay categorical: {', '.join(blocked)}. Add them back.")
+    if st.button("Confirm types → Outliers & Skew", type="primary", disabled=bool(blocked)):
+        continuous, categorical = ap.set_column_types(x, continuous)
+        if continuous != [c for c in x.columns if c in S["continuous_cols"]]:
+            reset_after("split", include_self=False)          # later steps used the old types
+            audit_clear_from(PAGES[3])
+            S["continuous_cols"], S["categorical_cols"] = continuous, categorical
+            audit("Column types changed by you", items=[f"continuous: {', '.join(continuous) or 'none'}",
+                                                        f"categorical: {', '.join(categorical) or 'none'}"])
         goto(PAGES[3])
 
 
@@ -2731,6 +2762,71 @@ def scroll_to_top_if_page_changed(page: str) -> None:
     except Exception:
         pass
 
+def feature_columns_now() -> List[str]:
+    """The columns that can be dropped at the current stage."""
+    if "x_train" in S:
+        return list(S["x_train"].columns)
+    if "df" in S:
+        return list(S["df"].columns[:-1])
+    with quiet_log():
+        current = edit_pipeline(S["raw_df"], S.get("ops", []), S["target_name"])[0]
+    return [c for c in current.columns if c != S["target_name"]]
+
+
+def drop_in_place(cols: List[str]) -> None:
+    """Button callback: remove the columns from the work done so far, staying on the same page."""
+    for k in ("quick_drop", "oc_col", "type_pick"):
+        S.pop(k, None)
+    if "df" not in S:                       # columns not confirmed yet: record a normal edit
+        S.setdefault("ops", [])
+        commit_drop(cols)
+        return
+
+    S["df"] = S["df"].drop(columns=cols, errors="ignore")
+    if S.get("test_df") is not None:
+        S["test_df"] = S["test_df"].drop(columns=cols, errors="ignore")
+    S["late_drops"] = S.get("late_drops", []) + cols        # remembered if cleaning is run again
+    if "x_train" not in S:
+        reset_after("split")
+        return
+
+    S["drop_cols"] = S["drop_cols"] + cols                  # also removed from new data at prediction time
+    for key in ("x_train", "x_test", "xo_train_con", "xo_train_cat", "xo_test_con", "xo_test_cat"):
+        if key in S:
+            S[key] = S[key].drop(columns=cols, errors="ignore")
+    for key in ("continuous_cols", "categorical_cols", "clip_cols", "power_cols"):
+        if key in S:
+            S[key] = [c for c in S[key] if c not in cols]
+    for draft in ("oc", "enc"):
+        for c in cols:
+            S.get(draft, {}).pop(c, None)
+
+    plan, explored = S.get("enc_plan"), S.get("dropped_cols")
+    reset_after("encoding")                 # preprocessing and every model result are now out of date
+    audit_clear_from(PAGES[4])
+    if plan is not None:                    # rebuild the preprocessing with the same choices
+        build_and_fit_preprocessing({
+            "onehot": [c for c in plan["onehot"] if c not in cols],
+            "ordinal": {c: v for c, v in plan["ordinal"].items() if c not in cols},
+            "target": [c for c in plan["target"] if c not in cols]})
+        if explored is not None:            # keep the Explore page's choice for columns that still exist
+            S["dropped_cols"] = [c for c in explored if c in S["x_train_proc"].columns]
+
+
+def quick_drop_box(page: str) -> None:
+    """Small 'Drop columns' section for the pages that do not have one."""
+    if "raw_df" not in S or page in (PAGES[1], PAGES[11], PAGES[12]):
+        return
+    columns = feature_columns_now()
+    with st.expander("🗑 Drop columns"):
+        cols = st.multiselect("Columns to drop", columns, key="quick_drop")
+        st.caption("Models already trained used these columns, so you will need to run them again.")
+        too_many = bool(cols) and len(cols) >= len(columns)
+        if too_many:
+            st.warning("Keep at least one column.")
+        st.button("Drop selected", key="quick_drop_btn", disabled=not cols or too_many,
+                  on_click=drop_in_place, args=(cols,))
+
 # =====================================================================================
 #  MAIN: sidebar + page router
 # =====================================================================================
@@ -2751,6 +2847,7 @@ def main() -> None:
              PAGES[9]: page_final, PAGES[10]: page_changes, PAGES[11]: page_predict, PAGES[12]: page_log}
     render_header()                        # site name + dataset name on every page
     back_bar(page)                         # "← Back" (with optional undo) at the top of every page
+    quick_drop_box(page)
     S["_screen_cur"] = []
     S["_cap_on"] = True                    # from here on, everything the page shows is recorded for the assistant
     try:

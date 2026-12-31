@@ -1309,6 +1309,34 @@ def clean_dataset_and_split_features_target(
 #                                              as categories (default 15)
 # OUTPUT  : Tuple[List[str], List[str]]      - (continuous columns, categorical columns)
 # ------------------------------------------------------------------------------------
+def can_be_continuous(values: pd.Series) -> bool:
+    return pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
+
+
+@log_pipeline_step("Apply the column types confirmed by the user")
+def set_column_types(x: pd.DataFrame, continuous_wanted: List[str]) -> Tuple[List[str], List[str]]:
+    wrong = [c for c in continuous_wanted if c not in x.columns or not can_be_continuous(x[c])]
+    if wrong:
+        raise ValueError(f"These columns cannot be continuous: {wrong}")
+    continuous = [c for c in x.columns if c in continuous_wanted]
+    categorical = [c for c in x.columns if c not in continuous_wanted]
+    return continuous, categorical
+
+
+def ask_to_confirm_column_types(x: pd.DataFrame, continuous: List[str]) -> Tuple[List[str], List[str]]:
+    while True:
+        print(f"\nContinuous columns : {continuous}")
+        print(f"Categorical columns: {[c for c in x.columns if c not in continuous]}")
+        typed = input("Columns to SWITCH to the other type (comma separated, Enter = all correct): ").strip()
+        if not typed:
+            return set_column_types(x, continuous)
+        names = [n.strip() for n in typed.split(",") if n.strip()]
+        unknown = [n for n in names if n not in x.columns]
+        blocked = [n for n in names if n in x.columns and not can_be_continuous(x[n])]
+        if unknown or blocked:
+            print(f"  Not found: {unknown}. Text or True/False columns stay categorical: {blocked}")
+            continue
+        continuous = [c for c in x.columns if (c in continuous) != (c in names)]
 # >>> [separate_continuous_and_categorical_columns] Sort feature columns into continuous (numeric) and categorical
 @log_pipeline_step("Sort feature columns into continuous (numeric) and categorical")
 def separate_continuous_and_categorical_columns(x: pd.DataFrame, threshold: int = 15) -> Tuple[List[str], List[str]]:
@@ -2003,7 +2031,8 @@ def prepare_dataset_for_modeling(
 
     x, y, drop_cols = clean_dataset_and_split_features_target(df, task=task)
     continuous_cols, categorical_cols = separate_continuous_and_categorical_columns(x)
-    x_train, x_test, y_train, y_test = split_into_train_and_test_sets(
+    continuous_cols, categorical_cols = ask_to_confirm_column_types(x, continuous_cols)
+    x_train, x_test, y_train, y_test = prepare_test_set(
         x, y, drop_cols, df2, task, test_has_target)
 
     label_encoder = None
