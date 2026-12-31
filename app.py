@@ -614,12 +614,14 @@ def edit_pipeline(raw: pd.DataFrame, ops: List[dict], target: str):
             ap.convert_column_to_dtype(df, col, dt)
     df = df.drop(columns=[c for c in r["dropped_columns"] if c in df.columns])
     df_pre = df.copy()
+    used_by_formula = {}
     for name, f in r["new_columns"]:
-        df.insert(len(df.columns) - 1, name, df.eval(f))
+        values, used_by_formula[name] = ap.evaluate_formula(df, f)
+        df.insert(len(df.columns) - 1, name, values)
     names: set = set()
     for op in ops:                                              # only formulas whose sources should be removed
         if op["kind"] == "formula" and not op.get("keep_sources", False):
-            names |= {n.id for n in ast.walk(ast.parse(op["formula"], mode="eval")) if isinstance(n, ast.Name)}
+            names |= set(used_by_formula[op["name"]])
     created = {name for name, _ in r["new_columns"]}            # never remove a column that a formula created
     r["formula_source_columns"] = [c for c in names if c in df.columns and c != target and c not in created]
     df = df.drop(columns=r["formula_source_columns"])
@@ -861,10 +863,8 @@ def page_columns() -> None:
         if fname and formula:
             try:
                 with quiet_log():
-                    preview = df_pre.eval(formula)
-                used = [n.id for n in ast.walk(ast.parse(formula, mode="eval"))
-                        if isinstance(n, ast.Name) and n.id in df_pre.columns and n.id != target]
-                used = list(dict.fromkeys(used))
+                     preview, used = ap.evaluate_formula(df_pre, formula)
+                used = [c for c in used if c != target]
                 if fname in df_pre.columns:
                     st.error("A column with this name already exists.")
                 else:
@@ -1057,7 +1057,7 @@ def page_split() -> None:
                 continuous_cols, categorical_cols = ap.separate_continuous_and_categorical_columns(x)
                 st.write("Preparing training and hidden test data…")
                 S["_audit_ctx"] = "Test file" if S["test_df"] is not None else "Test data"
-                x_train, x_test, y_train, y_test = ap.split_into_train_and_test_sets(
+                x_train, x_test, y_train, y_test = ap.prepare_test_set(
                     x, y, drop_cols, test_df, task, S["test_has_target"])
                 S["_audit_ctx"] = "Training data"
                 n_test_before = len(x_test)

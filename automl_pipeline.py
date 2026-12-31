@@ -798,7 +798,37 @@ def summarize_dataset_and_choose_execution_mode(
     is_standard_mode = preview_data_and_choose_execution_mode(df)
     return df, is_standard_mode
 
+def evaluate_formula(df: pd.DataFrame, formula: str) -> Tuple[Any, List[str]]:
+    names = {str(c): c for c in df.columns}
+    # longest first, so 'Manufacturing lead time' is matched before 'Lead time'
+    plain = [re.escape(n) for n in sorted(names, key=len, reverse=True) if n.strip() and not n.isdigit()]
+    pattern = r"(?P<text>'[^']*'|\"[^\"]*\")|`(?P<quoted>[^`]+)`"
+    if plain:           # not part of a longer word, and not a function call such as log(x)
+        pattern += r"|(?<![\w.])(?P<plain>" + "|".join(plain) + r")(?!\w)(?!\()"
+    placeholders: Dict[str, str] = {}
 
+    def swap(match: "re.Match") -> str:
+        if match.group("text"):                  # leave text inside quotes alone
+            return match.group("text")
+        name = match.group("quoted") or match.group("plain")
+        if name not in names:
+            raise ValueError(f"There is no column named '{name}'.")
+        return placeholders.setdefault(name, f"__col{len(placeholders)}__")
+
+    safe = re.sub(pattern, swap, formula)
+    table = pd.DataFrame({alias: df[names[name]] for name, alias in placeholders.items()}, index=df.index)
+    try:
+        ast.parse(safe, mode="eval")             # must be one expression, not an assignment
+        result = table.eval(safe)
+    except SyntaxError:
+        raise ValueError("The formula is not valid. Check the operators, brackets and column names "
+                         "(names are case-sensitive).")
+    except Exception as error:
+        message = str(error)
+        for name, alias in placeholders.items():
+            message = message.replace(alias, name)
+        raise ValueError(message)
+    return result, [names[name] for name in placeholders]
 # ------------------------------------------------------------------------------------
 # FUNCTION: create_new_columns_from_formulas_interactively
 # PURPOSE : Lets the user build new columns from existing ones (feature engineering).
@@ -824,12 +854,12 @@ def create_new_columns_from_formulas_interactively(df: pd.DataFrame, edit_recipe
         new_column = input("Enter the name of the new column: ").strip()
         formula = input("Enter the formula for the new column(ex: x*y*z): ").strip()
         try:
-            tree = ast.parse(formula, mode='eval')
-            df.insert(len(df.columns) - 1, new_column, df.eval(formula))
+            values, used = evaluate_formula(df, formula)
+            df.insert(len(df.columns) - 1, new_column, values)
         except Exception as error:
             print(f"  Could not create the column: {error}")
         else:
-            all_sources |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            all_sources |= set(used)
             edit_recipe["new_columns"].append((new_column, formula))
         if input("Do you want to add another column?(y/N): ").strip().lower() != 'y':
             break
@@ -892,7 +922,7 @@ def apply_train_edits_to_test_table(
 
     for new_column, formula in edit_recipe["new_columns"]:
         try:
-            test_df.insert(len(test_df.columns) - 1, new_column, test_df.eval(formula))
+            test_df.insert(len(test_df.columns) - 1, new_column, evaluate_formula(test_df, formula)[0])
         except Exception as error:
             raise ValueError(f"The test file cannot build the new column '{new_column}' "
                              f"with the formula '{formula}': {error}")
@@ -1319,29 +1349,25 @@ def separate_continuous_and_categorical_columns(x: pd.DataFrame, threshold: int 
 #           (x_train, x_test, y_train, y_test)
 # ------------------------------------------------------------------------------------
 # >>> [split_into_train_and_test_sets] Split the data into a training set and a hidden test set (80/20 or a separate test file)
-@log_pipeline_step("Split the data into a training set and a hidden test set (80/20 or a separate test file)")
-def split_into_train_and_test_sets(
+@log_pipeline_step("Clean the test set to match the training set")
+def prepare_test_set(
         x: pd.DataFrame,
         y: pd.Series,
         drop_cols: List[str],
-        separate_test_df: Optional[pd.DataFrame],
+        separate_test_df: pd.DataFrame,
         task: str,
         test_has_target: bool = True) -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
-    if separate_test_df is not None:
-        x_test, y_test, _ = clean_dataset_and_split_features_target(
-            separate_test_df, drop_cols, task=task, keep_all_rows=not test_has_target)
-        missing = set(x.columns) - set(x_test.columns)
-        if missing:
-            raise ValueError(f"Test data is missing columns used in training: {sorted(missing)}")
-        x_test = x_test[x.columns]
-        x_train = x
-        y_train = y
-    else:
-        x_train, x_test, y_train, y_test = train_test_split(
-            x, y, test_size=0.2, random_state=42,
-            stratify=y if task == "classification" else None
-        )
-    return x_train, x_test, y_train, y_test
+    
+    x_test, y_test, _ = clean_dataset_and_split_features_target(
+        separate_test_df, drop_cols, task=task, keep_all_rows=not test_has_target
+    )
+    missing = set(x.columns) - set(x_test.columns)
+    if missing:
+        raise ValueError(f"Test data is missing columns used in training: {sorted(missing)}")
+    
+    x_test = x_test[x.columns]
+    return x, x_test, y, y_test
+
 
 
 # ------------------------------------------------------------------------------------
